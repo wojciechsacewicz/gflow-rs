@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+test -z "$(git status --porcelain)"
+test "$(uname -s)" = Linux
+case "$(uname -m)" in
+  aarch64) arch=arm64 ;;
+  x86_64) arch=amd64 ;;
+  *) exit 2 ;;
+esac
+node scripts/check-distribution.mjs
+build=target/package-build
+flags=(
+  "--remap-path-prefix=$HOME=/build/user"
+  "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/build/cargo"
+  "--remap-path-prefix=$PWD=/build/source"
+  "-Cstrip=symbols"
+)
+export CARGO_ENCODED_RUSTFLAGS
+CARGO_ENCODED_RUSTFLAGS=$(IFS=$'\x1f'; echo "${flags[*]}")
+cargo build --locked --release --bin gflow-rs --target-dir "$build"
+bin="$build/release/gflow-rs"
+node scripts/check-distribution.mjs "$bin"
+version=$("$bin" --version | node -pe 'JSON.parse(require("fs").readFileSync(0)).version')
+prefix="gflow-rs-$version"
+out="target/packages/$version"
+mkdir -p "$out"
+git archive --prefix="$prefix/" --format=tar.gz -o "$out/$prefix-source.tar.gz" HEAD
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+include=(README.md CHANGELOG.md docs LICENSE examples .agents/skills/gflow-rs)
+git archive HEAD "${include[@]}" | tar -xf - -C "$stage"
+tar --sort=name --numeric-owner --owner=0 --group=0 --mtime="@$(git log -1 --format=%ct)" \
+  -czf "$out/$prefix-linux-$arch.tar.gz" -C "$stage" "${include[@]}" -C "$PWD/$build/release" gflow-rs
+tar -xOzf "$out/$prefix-linux-$arch.tar.gz" gflow-rs | cmp - "$bin"
+cd "$out"
+sha256sum "$prefix-source.tar.gz" "$prefix-linux-$arch.tar.gz" > "$prefix-SHA256SUMS"
+sha256sum -c "$prefix-SHA256SUMS"

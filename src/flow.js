@@ -1,0 +1,160 @@
+async (op,j) => {
+ const sleep = ms => new Promise(resolve => setTimeout(resolve,ms))
+ const fail = error => {throw {error}}
+ const visible = e => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden'
+ const all = (s,p=document) => [...p.querySelectorAll(s)].filter(visible)
+ const one = (a,what) => a.length===1 ? a[0] : fail(what)
+ const icon = (e,v) => all('mat-icon,.google-symbols',e).some(i=>i.textContent.trim()===v)
+ const label = e => {
+   const node=e.cloneNode(true)
+   node.querySelectorAll('mat-icon,.google-symbols').forEach(i=>i.remove())
+   return node.textContent.replace(/\s+/g,' ').trim()
+ }
+ const wait = async (test,what,tries=100) => {
+   for(let i=0;i<tries;i++){
+     if(location.origin!=='https://flow.google.com'||location.pathname!=='/project/'+j.project)fail('project changed')
+     if(all('iframe[src*="recaptcha/api2/bframe"]').length)fail('security challenge')
+     if(all('flow-upload-consent-dialog,[role=dialog],.prompt-warning-button').length)fail('confirmation required')
+     const value=test()
+     if(value)return value
+     await sleep(40)
+   }
+   fail(what)
+ }
+ const click = async (e,ready) => {
+   if(e.disabled||e.getAttribute('aria-disabled')==='true'||!visible(e))fail('control unavailable')
+   e.click()
+   if(ready?.())return
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+ }
+ const pane = () => one(all('.cdk-overlay-pane').filter(e=>all('[role=radiogroup]',e).length),'settings panel')
+ const radios = () => all('[role=radio]',pane())
+ const selected = e => e.getAttribute('aria-checked')==='true'
+ const verify=[]
+ const select = async (get,what) => {
+   const target=get()
+   if(!selected(target))await click(target,()=>target.isConnected&&selected(target))
+   await wait(()=>selected(get()),what)
+   verify.push(()=>get().isConnected&&selected(get()))
+ }
+ const byIcon = v => select(()=>one(radios().filter(e=>icon(e,v)),v),v)
+ const token = v => select(()=>one(radios().filter(e=>label(e).toLowerCase()===v.toLowerCase()),'setting '+v),'setting '+v)
+ const editor = () => one(all('[contenteditable=true]'),'composer')
+ const chips = () => all('flow-prompt-box button.chip-container:has(img),.mention-chip')
+ const picker = () => one(all('button:not(.aspect-ratio-menu-trigger)',pane()).filter(e=>icon(e,'arrow_drop_down')),'model picker')
+ const video=j.mode==='video'
+ const quote=()=>{
+   const entries=all('flow-credit-cost-label.settings-credit-cost',pane())
+   if(entries.length!==1)return null
+   const raw=label(entries[0])
+   if(/[-+.,]\s*\d/.test(raw))return null
+   const parts=raw.match(/\d+/g)
+   return parts?.length===1?Number(parts[0]):null
+ }
+ try{
+   if(op==='projects'){
+     for(let i=0;i<60&&!all('a[href*="/project/"]').length;i++)await sleep(40)
+     return {projects:[...new Set(all('a[href*="/project/"]').map(a=>new URL(a.href).pathname.split('/')[2]).filter(id=>/^[\da-f-]{36}$/i.test(id)))]}
+   }
+   await wait(()=>true,'project')
+   if(op==='closed'){
+     await wait(()=>!all('.cdk-overlay-pane [role=menuitem]').length,'model menu still open')
+     const closed=()=>!all('.cdk-overlay-pane [role=radiogroup],.cdk-overlay-backdrop').length
+     if(all('.cdk-overlay-pane [role=radiogroup]').length)await click(one(all('.settings-trigger-button'),'settings'),closed)
+     await wait(closed,'settings still open')
+     return true
+   }
+   if(op==='grid'){
+     const tiles=all('flow-image-tile img[data-media-id]').map(e=>[e.dataset.mediaId,e.currentSrc||e.src])
+     return {tiles,pending:all('flow-pending-tile').length,failed:all('flow-error-tile,flow-failed-tile').length}
+   }
+   if(op==='focus'){
+     const bar=all('.glue-cookie-notification-bar')[0]
+     if(bar){
+       const reject=all('button.glue-cookie-notification-bar__reject',bar)[0]
+       if(reject)await click(reject)
+       else if(all('button',bar).length===1&&all('button.glue-cookie-notification-bar__accept',bar).length===1)await click(all('button',bar)[0])
+     }
+     if(chips().length||editor().innerText.trim())fail('existing draft')
+     editor().focus()
+     return true
+   }
+   if(op==='upload'){
+     await click(one(all('button').filter(e=>!e.closest('flow-prompt-box')&&icon(e,'add')),'upload toolbar'))
+     await click(one(all('.cdk-overlay-pane [role=menuitem]').filter(e=>icon(e,'upload')),'upload item'))
+     return true
+   }
+   if(op==='submit'||op==='confirm'){
+     return await wait(()=>{
+       const button=one(all('button').filter(e=>icon(e,'arrow_forward')),'submit button')
+       if(button.disabled||button.getAttribute('aria-disabled')==='true')return false
+       const copy=editor().cloneNode(true)
+       copy.querySelectorAll('.mention-chip').forEach(e=>e.remove())
+       const plain=copy.textContent.replace(/[\u200b\ufeff]/g,'').trim()
+       if((plain!==j.prompt.trim()&&editor().innerText.trim()!==j.prompt.trim())||chips().length!==j.refs+j.frames)fail('prompt or references changed')
+       const rect=button.getBoundingClientRect()
+       const x=rect.x+rect.width/2,y=rect.y+rect.height/2
+       return button.contains(document.elementFromPoint(x,y))?{x,y}:false
+     },'submit button blocked',op==='confirm'?1:100)
+   }
+   await wait(()=>!all('.cdk-overlay-pane [role=radiogroup]').length,'previous settings still open')
+   const opened=()=>all('.cdk-overlay-pane [role=radiogroup]').length&&all('.cdk-overlay-pane [role=radio]').some(e=>icon(e,video?'videocam':'image'))
+   await wait(()=>all('.settings-trigger-button').length,'settings unavailable')
+   await click(one(all('.settings-trigger-button'),'settings'),opened)
+   await wait(opened,'settings panel')
+   await byIcon(video?'videocam':'image')
+   if(video)await byIcon(j.refs?'chrome_extension':'crop_free')
+   const normalize=s=>s.replace(/^[^\p{L}\p{N}]+/u,'').trim()
+   const match=e=>normalize(label(e))===normalize(j.model)
+   if(op==='models'||!match(picker())){
+     await click(picker())
+     const items=()=>all('.cdk-overlay-pane [role=menuitem]')
+     await wait(()=>items().length,'model menu')
+     if(op==='models')return {models:items().map(label),mode:j.mode}
+     await click(one(items().filter(match),'model missing or ambiguous'))
+     await wait(()=>!items().length&&match(picker()),'model selection')
+   }
+   if(op==='inspect')return {model:label(picker())}
+   if(j.thinking){
+     const group=one(all('[role=radiogroup]',pane()).filter(g=>{
+       const a=all('[role=radio]',g)
+       return [2,3].includes(a.length)&&!all('mat-icon,.google-symbols',g).length&&!a.some(e=>/\d/.test(label(e)))
+     }),'thinking group')
+     const options=all('[role=radio]',group)
+     const levels=options.length===3?['low','medium','high']:['low','high']
+     if(!levels.includes(j.thinking))fail('thinking unavailable')
+     await select(()=>options[levels.indexOf(j.thinking)],'thinking')
+   }
+   const dropdown=()=>all('.aspect-ratio-menu-trigger',pane())[0]
+   const ratio=e=>label(e).match(/\d+:\d+/)?.[0]===j.aspect
+   if(dropdown()){
+     if(!ratio(dropdown())){
+       await click(dropdown())
+       await wait(()=>all('[role=menuitemradio]').length,'aspect menu')
+       await click(one(all('[role=menuitemradio]').filter(ratio),'aspect unavailable'))
+       await wait(()=>ratio(dropdown()),'aspect readback')
+     }
+     verify.push(()=>ratio(dropdown()))
+   }else{
+     await byIcon({'1:1':'crop_square','16:9':'crop_16_9','9:16':'crop_9_16','4:3':'crop_landscape','3:4':'crop_portrait'}[j.aspect]||'missing_aspect')
+   }
+   if(video){
+     const slider=one(all('flow-duration-slider input[type=range]',pane()),'duration slider')
+     if(slider.min!=='0'||!['7','12'].includes(slider.max)||slider.step!=='1'||j.duration-3>Number(slider.max))fail('duration unavailable')
+     slider.value=String(j.duration-3)
+     for(const event of ['input','change'])slider.dispatchEvent(new Event(event,{bubbles:true}))
+     const bound=()=>Number(slider.value)===j.duration-3&&all('.duration-slider-value',pane()).some(e=>Number(label(e).match(/^\d+/)?.[0])===j.duration)
+     await wait(bound,'duration readback')
+     verify.push(bound)
+   }
+   if(j.resolution)await token(j.resolution)
+   await token('x'+j.count)
+   await wait(()=>all('flow-credit-cost-label.settings-credit-cost',pane()).length,'missing credit quote')
+   if(!match(picker()))fail('model changed')
+   const credits=quote()
+   await sleep(video?350:100)
+   if(quote()!==credits)fail('quote changed')
+   if(!match(picker())||!verify.every(test=>test()))fail('selection changed')
+   return {credits,settings_checked:true}
+ }catch(e){return {error:e.error||'unexpected composer state'}}
+}

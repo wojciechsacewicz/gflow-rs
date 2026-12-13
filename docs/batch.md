@@ -1,0 +1,55 @@
+# Serial batches
+
+One row is one image or video job. A row’s `count` controls variants of its own prompt. Use a batch when several prompts should run in order.
+
+## Plan first
+
+Save this example as `batch.json`. Replace the project ID with one from Flow and generate separate UUIDs for the batch and each job before actual use.
+
+```json
+{
+  "id": "11111111-1111-4111-8111-111111111111",
+  "max_credits": 0,
+  "jobs": [
+    {
+      "id": "22222222-2222-4222-8222-222222222222",
+      "project": "44444444-4444-4444-8444-444444444444",
+      "mode": "image",
+      "prompt": "A tiny lighthouse on a stack of books at sunrise"
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333333",
+      "project": "44444444-4444-4444-8444-444444444444",
+      "mode": "image",
+      "prompt": "A tiny lighthouse on a stack of books at sunset"
+    }
+  ]
+}
+```
+
+`gflow-rs batch plan < batch.json` validates every row offline. No browser opens. Use the same [request fields](guide.md) as a single generation, plus `mode` and a unique row `id`. Don't reuse a destination filename across rows.
+
+The required batch `max_credits` must cover the sum of all row limits. This sum appears as `reserved_credits` and doesn't indicate actual billing. Each video needs a positive row limit, and execution also enforces the process budget per row. Images require a zero quote. Always check individual quotes before committing to paid work.
+
+## Run or start
+
+Choose one command. Both can generate real media.
+
+| Command | Behavior |
+| --- | --- |
+| `gflow-rs batch run < batch.json` | Wait for the batch to finish or stop. |
+| `gflow-rs batch start < batch.json` | Launch a background process and return after it records the queue. |
+| `gflow-rs batch status BATCH_ID` | Read progress and whether a runner still holds the lease. |
+| `gflow-rs batch cancel BATCH_ID` | Stop the remaining rows. A row past its submission checkpoint can still complete and incur charges. |
+| `gflow-rs status JOB_ID` | Read a particular row’s result, files and diagnostics. |
+
+For a single MCP client, call the `batch` tool with `action: "start"` and the manifest fields. Use `action: "status"` or `"cancel"` with the batch `id`. A blocking `"run"` would keep the same stdio connection busy. The offline action is `"plan"`.
+
+## Recovery
+
+Keep the original manifest and reference files private and unchanged. Checkpoints under `~/.local/share/gflow-rs/batches/` store IDs, modes, limits, progress and a digest of the manifest and working directory. They don't store prompts or attachment bytes. Files referenced by path remain external. Once a row enters dispatch, its ID stays reserved even if the runner dies or you cancel. Other batches and standalone jobs cannot reuse it.
+
+- After an interruption, inspect batch and job status first. To continue, pass the identical manifest to `run` or `start` from the same directory. Completed rows are skipped.
+- A security pause stops submissions across clients. Only the owner can review the warning and clear the pause. The queue never restarts on its own.
+- An interrupted submission can advance only when the claimed job has a matching completed receipt. Partial or uncertain results stop the batch. A blocked pre-submit row never gets replayed. Check Flow before deciding whether to create a new batch for the remaining work.
+- Cancellation is final. If it wins the race with the pre-click checkpoint, no generation click occurs for that row. Uploads and setting changes may already have occurred. If the checkpoint wins, `cancel_requested` protects later rows while the active result settles.

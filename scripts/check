@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if ! command -v cargo >/dev/null; then source "$HOME/.cargo/env"; fi
+case "${1:---full}" in
+  --since) git diff --check "$2"...HEAD ;;
+  --worktree|--changed|--full) git diff --check; git diff --cached --check ;;
+  *) exit 2 ;;
+esac
+./scripts/context-audit
+node scripts/check-distribution.mjs
+cargo fmt --check
+while IFS= read -r -d '' js; do node --check "$js"; done < <(find src -name '*.js' -print0)
+cargo clippy --locked --all-targets -- -D warnings
+test_home=$(mktemp -d)
+trap 'rm -rf "$test_home"' EXIT
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+unset GFLOW_RS_VIDEO_BUDGET GFLOW_RS_BROWSER
+export HOME=$test_home TMPDIR=$test_home
+timeout 300 cargo test --locked
+cargo run --locked --example timings

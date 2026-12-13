@@ -1,0 +1,186 @@
+use super::*;
+use browser::Browser;
+use std::{io::Write, os::unix::fs::OpenOptionsExt, path::Path, time::Instant};
+
+pub fn escape(b: &mut Browser) -> Result<()> {
+    for kind in ["keyDown", "keyUp"] {
+        b.call(
+            "Input.dispatchKeyEvent",
+            json!({"type":kind,"key":"Escape","code":"Escape","windowsVirtualKeyCode":27}),
+        )?;
+    }
+    Ok(())
+}
+pub fn close_settings(b: &mut Browser) -> Result<()> {
+    b.action("closed", &json!({"project":b.project}))?;
+    Ok(())
+}
+pub(crate) fn save(dir: &Path, v: &Value) -> Result<()> {
+    let path = dir.join("pending");
+    let mut file = fs::File::options()
+        .write(true)
+        .truncate(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)?;
+    file.write_all(&serde_json::to_vec(v)?)?;
+    file.sync_all()?;
+    fs::rename(path, dir.join("status.json"))?;
+    fs::File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Stage {
+    Preparing,
+    SubmissionUncertain,
+}
+
+struct Reservation {
+    dir: PathBuf,
+    id: Uuid,
+    batch_id: Option<Uuid>,
+    project: Uuid,
+    mode: browser::Mode,
+    credits: u64,
+    stage: Stage,
+}
+
+impl Reservation {
+    fn new(job: &Job, mode: browser::Mode, credits: u64) -> Result<Self> {
+        ensure!(!paused()?, "{PAUSED}");
+        ensure!(credits <= u64::from(job.max_credits), "credit_guard");
+        let id = job.id.context("submission requires a unique id UUID")?;
+        let dir = home()?.join(id.to_string());
+        fs::create_dir(&dir).context("could not reserve job id")?;
+        fs::File::open(home()?)?.sync_all()?;
+        let state = Self {
+            dir,
+            id,
+            batch_id: job.batch_id,
+            project: job.project,
+            mode,
+            credits,
+            stage: Stage::Preparing,
+        };
+        save(&state.dir, &state.report())?;
+        Ok(state)
+    }
+    fn report(&self) -> Value {
+        let mut v = json!({"id":self.id,"project":self.project,"browser_mode":self.mode,
+            "state":self.stage,"credits":self.credits,"retry":false});
+        if matches!(self.stage, Stage::Preparing) {
+            v["submitted"] = json!(false);
+        }
+        v
+    }
+    fn submit(&mut self, b: &mut Browser, plan: &Value, bound: &Value, diag: &Value) -> Result<()> {
+        ensure!(matches!(self.stage, Stage::Preparing), "already submitted");
+        ensure!(!paused()?, "{PAUSED}");
+        batch::before_submit(self.id, self.batch_id)?;
+        self.stage = Stage::SubmissionUncertain;
+        let mut report = self.report();
+        report["diagnostics"] = diag.clone();
+        save(&self.dir, &report)?;
+        assets::verify(b, bound)?;
+        let point = b.action("confirm", plan)?;
+        b.begin_capture();
+        for event in ["mousePressed", "mouseReleased"] {
+            b.call(
+                "Input.dispatchMouseEvent",
+                json!({"type":event,"button":"left","clickCount":1,"x":point["x"],"y":point["y"]}),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+pub fn execute(
+    b: &mut Browser,
+    job: Job,
+    mut plan: Value,
+    submit: bool,
+    start: Instant,
+) -> Result<Value> {
+    let mut diag = json!({"browser_ready_ms":start.elapsed().as_millis(),"phase":"settings"});
+    let check = b.action("settings", &plan)?;
+    diag["settings_ms"] = json!(start.elapsed().as_millis());
+    plan["credits"] = check["credits"].clone();
+    plan["settings_checked"] = json!(true);
+    if !submit {
+        close_settings(b)?;
+        return Ok(plan);
+    }
+    let credits = check["credits"].as_u64().context("credit_guard")?;
+    let mut state = Reservation::new(&job, b.mode, credits)?;
+    diag["phase"] = json!("preparing");
+    let result = (|| -> Result<Value> {
+        close_settings(b)?;
+        b.action("focus", &plan)?;
+        b.call("Input.insertText", json!({"text":job.prompt}))?;
+        let bound = assets::attach(b, &job, &state.dir)?;
+        if job.duration.is_some() || job.has_attachments() {
+            let final_check = b.action("settings", &plan)?;
+            ensure!(final_check["credits"] == credits, "credit_guard");
+            close_settings(b)?;
+        }
+        let before = b.action("grid", &plan)?;
+        b.call(
+            "Network.enable",
+            json!({"maxResourceBufferSize":8388608,"maxTotalBufferSize":33554432}),
+        )?;
+        plan["prompt"] = json!(job.prompt);
+        b.action("submit", &plan)?;
+        diag["phase"] = json!("submit");
+        diag["before_click_ms"] = json!(start.elapsed().as_millis());
+        state.submit(b, &plan, &bound, &diag)?;
+        diag["phase"] = json!("result");
+        let outcome = media::collect(b, &job, &state.dir, &before, &mut diag);
+        diag["submit_requests_seen"] = json!(b.submit_requests);
+        outcome
+    })();
+    diag["elapsed_ms"] = json!(start.elapsed().as_millis());
+    match result {
+        Ok(mut v) => {
+            diag["phase"] = json!("done");
+            v["browser_mode"] = json!(b.mode);
+            v["diagnostics"] = diag;
+            v["project"] = json!(job.project);
+            v["credits"] = json!(credits);
+            save(&state.dir, &v)?;
+            Ok(v)
+        }
+        Err(e) => {
+            let mut report = diagnostics::stopped(state.report(), diag, &e);
+            if save(&state.dir, &report.0).is_err() {
+                report.0["status_write_failed"] = json!(true);
+            }
+            Err(report.into())
+        }
+    }
+}
+
+#[test]
+#[ignore = "real Chrome on loopback only"]
+fn rejects_draft_changed_while_waiting_for_submit() -> Result<()> {
+    let id = Uuid::new_v4();
+    let page = r#"<button class="settings-trigger-button">Options</button>
+    <div id="draft" contenteditable="true">blue</div>
+    <button id="submitJob" disabled><mat-icon>arrow_forward</mat-icon></button>"#;
+    let (mut b, _) = browser::serve_test_page(page.into(), id, browser::Mode::Headless)?;
+    let data = json!({"project":id,"prompt":"blue","refs":0,"frames":0});
+    b.eval("setTimeout(()=>{draft.innerText='red'; submitJob.disabled=false},150);true")?;
+    let error = b.action("submit", &data).unwrap_err();
+    ensure!(
+        error.to_string().contains("prompt or references changed"),
+        "{error}"
+    );
+    b.eval("draft.innerText='blue';true")?;
+    ensure!(
+        b.action("submit", &data)?["x"].is_number(),
+        "button unavailable"
+    );
+    Ok(())
+}

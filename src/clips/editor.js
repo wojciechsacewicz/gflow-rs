@@ -1,0 +1,123 @@
+async (step, job) => {
+  const box = 'flow-edit-video-prompt-box'
+  const pane = '.cdk-overlay-pane flow-prompt-box-settings'
+  const trigger = box + ' button.settings-trigger-button'
+  const slider = pane + ' flow-duration-slider input[type=range]'
+  const editor = box + ' .ProseMirror'
+  const fail = error => { throw {error} }
+  const visible = el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden'
+  const all = selector => [...document.querySelectorAll(selector)].filter(visible)
+  const one = (items, name) => items.length === 1 ? items[0] : fail(name)
+  const requireOne = selector => one(all(selector), 'clip control missing or ambiguous')
+  const icon = (el, name) => [...el.querySelectorAll('mat-icon')].some(i=>i.textContent.trim()===name)
+  const disabled = el => el.disabled || el.getAttribute('aria-disabled') === 'true'
+  const sleep = ms => new Promise(resolve=>setTimeout(resolve, ms))
+  const verify = () => {
+    if (location.origin !== 'https://flow.google.com' ||
+        location.pathname.replace(/\/$/,'') !== '/project/'+job.project+'/edit/'+job.media_id) fail('wrong clip editor')
+    if (document.querySelector('iframe[src*="recaptcha/api2/bframe"]')) fail('security challenge')
+    if (all('[role=dialog],.prompt-warning-button,flow-upload-consent-dialog').length) fail('owner review required')
+  }
+  const wait = async (test, reason) => {
+    for(let i=0;i<200;i++){
+      verify()
+      const result = test()
+      if(result) return result
+      await sleep(50)
+    }
+    fail(reason)
+  }
+  const control = async (selector,filter=()=>true) => wait(()=>{
+    const items = all(selector).filter(filter)
+    return items.length && one(items, 'ambiguous clip control')
+  },'clip control unavailable')
+  const position = el => {
+    const rect=el.getBoundingClientRect()
+    const x=rect.x+rect.width/2,y=rect.y+rect.height/2
+    if(disabled(el) || !el.contains(document.elementFromPoint(x,y))) fail('blocked clip control')
+    return {x,y}
+  }
+  const click = el => {
+    verify()
+    position(el)
+    el.click()
+  }
+  const isOmni = el => {
+    const label=el.cloneNode(true)
+    label.querySelectorAll('mat-icon,.google-symbols').forEach(icon=>icon.remove())
+    return /\bOmni\s+(?:1\.2\s+Flash|Flash\s+1\.2)\b/i.test(label.textContent)
+  }
+  const model = () => one(all(box+' button').filter(el=>icon(el,'arrow_drop_down')),'clip model selector')
+  const edit = job.action === 'edit'
+  const prompt = () => requireOne(editor).innerText.replace(/[\u200b\ufeff]/g,'').trim()
+  const checkPrompt = () => {
+    if(prompt()!==job.prompt.trim() || all(box+' .mention-chip').length) fail('clip prompt changed')
+    if(edit && !isOmni(model())) fail('clip model changed')
+  }
+  const quote = () => {
+    const labels=all(edit ? box+' flow-credit-cost-label' : pane+' flow-credit-cost-label')
+    if(labels.length!==1)return null
+    const text=labels[0].innerText.trim()
+    const parts=text.match(/\d+/g)
+    if(parts?.length!==1 || /[-+.,]\s*\d/.test(text)) return null
+    const n=Number(parts[0])
+    return Number.isSafeInteger(n) ? n : null
+  }
+  const durationMatches = () => {
+    const input=requireOne(slider)
+    const shown=input.closest('flow-duration-slider').innerText.match(/\d+/g)
+    return Number(input.value)===job.duration && shown?.some(v=>Number(v)===job.duration)
+  }
+  try {
+    verify()
+    if(step==='focus') {
+      if(edit) {
+        const button=await control(box+' button',el=>icon(el,'arrow_drop_down'))
+        if (!isOmni(button)) {
+          click(button)
+          click(await control('.cdk-overlay-pane [role=menuitem]',isOmni))
+          await wait(()=>!all('.cdk-overlay-pane [role=menuitem]').length && isOmni(model()),'edit model unavailable')
+        }
+      } else {
+        click(await control('flow-scene-timeline button.add-clip-button'))
+        click(await control('.cdk-overlay-pane [role=menuitem]',el=>icon(el,'keyboard_double_arrow_right')))
+      }
+      const input=await control(editor)
+      if(!input.isContentEditable || prompt() || all(box+' .mention-chip').length)fail('clip editor contains a draft or is unavailable')
+      input.focus()
+      if(document.activeElement!==input) fail('cannot focus clip editor')
+      return true
+    }
+    checkPrompt()
+    if(step==='price') {
+      if(!edit){
+        click(await control(trigger))
+        const input=await control(slider)
+        if(disabled(input) || input.step!=='1' || !/^\d+$/.test(input.min) || !/^\d+$/.test(input.max) ||
+           +input.min>job.duration || +input.max<job.duration)fail('extend duration unavailable')
+        if(Number(input.value)!==job.duration){
+          input.value=String(job.duration)
+          for(const kind of ['input','change'])input.dispatchEvent(new Event(kind,{bubbles:true}))
+        }
+        await wait(durationMatches,'extend duration unconfirmed')
+      }
+      const price=await wait(()=>quote()===null ? null : {credits:quote()},'credit_guard: unreadable quote')
+      const deadline=performance.now()+3000
+      do {
+        await sleep(150)
+        verify()
+        checkPrompt()
+        if((!edit&&!durationMatches()) || quote()!==price.credits)fail('credit_guard: clip quote changed')
+      } while(performance.now()<deadline)
+      return price
+    }
+    if(step==='target'){
+      await wait(()=>!all(pane+',.cdk-overlay-backdrop').length,'clip settings still open')
+      const button=await control(box+' flow-generate-icon-button button')
+      checkPrompt()
+      if(edit&&quote()!==job.credits)fail('credit_guard: clip quote changed')
+      return position(button)
+    }
+    fail('unknown clip operation')
+  }catch(e){return {error:e.error||'unexpected clip editor state'}}
+}

@@ -1,0 +1,530 @@
+use super::*;
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::{io::AsRawFd, net::UnixStream, process::CommandExt},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Headed,
+    Headless,
+}
+
+impl Mode {
+    pub fn configured() -> Result<Self> {
+        match std::env::var("GFLOW_RS_BROWSER").as_deref() {
+            Ok("headed") | Err(std::env::VarError::NotPresent) => Ok(Self::Headed),
+            Ok("headless") => Ok(Self::Headless),
+            _ => bail!("GFLOW_RS_BROWSER must be headed or headless"),
+        }
+    }
+}
+
+fn chrome(dir: &std::path::Path, private_display: bool) -> Command {
+    const CHROME: &str = "/opt/google/chrome/chrome";
+    let mut cmd = if private_display {
+        let mut wrapper = Command::new("/usr/bin/xvfb-run");
+        wrapper.args([
+            "-a",
+            "-s",
+            "-screen 0 1440x1080x24 -nolisten tcp",
+            CHROME,
+            "--ozone-platform=x11",
+        ]);
+        wrapper
+    } else {
+        Command::new(CHROME)
+    };
+    cmd.args([
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-sync",
+        "--disable-extensions",
+    ])
+    .arg(format!("--user-data-dir={}", dir.display()))
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+    cmd
+}
+
+pub struct Reply {
+    pub id: String,
+    pub status: u16,
+    pub rpc: Option<String>,
+    pub matched: bool,
+}
+
+fn batch(url: &str) -> bool {
+    #[cfg(test)]
+    if url.starts_with("http://127.0.0.1:") && url.ends_with("/ping") {
+        return true;
+    }
+    url.starts_with("https://flow.google.com/")
+        && url
+            .split('?')
+            .next()
+            .is_some_and(|path| path.ends_with("/batchexecute"))
+}
+
+fn request_rpc(url: &str) -> Option<&str> {
+    let mut ids = url
+        .split_once('?')?
+        .1
+        .split('&')
+        .filter_map(|part| part.strip_prefix("rpcids="));
+    let id = ids.next()?;
+    if ids.next().is_some() {
+        return None;
+    }
+    diagnostics::operation(id).map(|_| id)
+}
+
+fn tracked_submit(request: &Value, project: Option<Uuid>) -> Option<&str> {
+    let id = request_rpc(request["url"].as_str()?)?;
+    if !diagnostics::operation(id)?.ends_with("_submit") {
+        return None;
+    }
+    request["postData"]
+        .as_str()?
+        .contains(&project?.to_string())
+        .then_some(id)
+}
+
+fn remaining(deadline: Instant) -> Result<Duration> {
+    let time = deadline.saturating_duration_since(Instant::now());
+    ensure!(!time.is_zero(), "browser command deadline exceeded");
+    Ok(time)
+}
+
+fn transport_error(error: io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
+            io::Error::new(io::ErrorKind::TimedOut, "browser command deadline exceeded")
+        }
+        _ => error,
+    }
+}
+
+type RequestGuard = Box<dyn FnMut(&Value) -> bool + Send>;
+
+pub struct Browser {
+    #[cfg(test)]
+    fixture: Option<tests::Fixture>,
+    request_guard: Option<RequestGuard>,
+    pub project: Option<Uuid>,
+    pub mode: Mode,
+    process: Child,
+    socket: BufReader<UnixStream>,
+    session: Value,
+    seq: u64,
+    pending: std::collections::HashMap<String, Reply>,
+    pub submit_requests: usize,
+    pub responses: Vec<Reply>,
+    pub chooser: Option<u64>,
+    _lock: fs::File,
+}
+impl Drop for Browser {
+    fn drop(&mut self) {
+        let _ = self.socket.get_mut().set_nonblocking(true);
+        let _ = self
+            .socket
+            .get_mut()
+            .write_all(b"{\"id\":0,\"method\":\"Browser.close\"}\0");
+        for _ in 0..50 {
+            if matches!(self.process.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        // The private process group also owns Xvfb when the wrapper is stuck.
+        unsafe {
+            libc::killpg(self.process.id() as i32, libc::SIGKILL);
+        }
+        let _ = self.process.wait();
+    }
+}
+impl Browser {
+    pub(crate) fn launch(
+        project: Option<Uuid>,
+        mode: Mode,
+        dir: PathBuf,
+        lock: fs::File,
+        destination: &str,
+    ) -> Result<Self> {
+        let (local, remote) = UnixStream::pair()?;
+        let fd = remote.as_raw_fd();
+        let mut cmd = chrome(&dir, mode == Mode::Headed);
+        if mode == Mode::Headless {
+            cmd.arg("--headless").arg(destination);
+        } else if destination == "about:blank" {
+            cmd.arg(destination);
+        } else {
+            cmd.arg(format!("--app={destination}"));
+        }
+        cmd.process_group(0)
+            .args(["--remote-debugging-pipe", "--window-size=1440,1080"])
+            .stdin(Stdio::null());
+        // Chrome reads DevTools messages from fd 3 and writes replies to fd 4.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::dup2(fd, 3) < 0 || libc::dup2(fd, 4) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let process = cmd.spawn().context(match mode {
+            Mode::Headed => "headed Chrome launch failed, check xvfb-run, Xvfb, xauth and Chrome",
+            Mode::Headless => "headless Chrome launch failed",
+        })?;
+        drop(remote);
+        let mut b = Self {
+            #[cfg(test)]
+            fixture: None,
+            request_guard: None,
+            project,
+            mode,
+            process,
+            socket: BufReader::new(local),
+            session: Value::Null,
+            seq: 0,
+            pending: Default::default(),
+            submit_requests: 0,
+            responses: vec![],
+            chooser: None,
+            _lock: lock,
+        };
+        let targets = b.call("Target.getTargets", json!({})).context(match mode {
+            Mode::Headed => "cannot start headed Chrome, check Xvfb and xauth",
+            Mode::Headless => "cannot start headless Chrome",
+        })?;
+        let mut pages = targets["targetInfos"]
+            .as_array()
+            .context("no targets")?
+            .iter()
+            .filter(|t| t["type"] == "page");
+        let page = pages.next().context("no browser page")?;
+        ensure!(pages.next().is_none(), "unexpected extra browser page");
+        b.session = b.call(
+            "Target.attachToTarget",
+            json!({"targetId":page["targetId"],"flatten":true}),
+        )?["sessionId"]
+            .clone();
+        Ok(b)
+    }
+    pub fn open(project: Option<Uuid>, mode: Mode) -> Result<Self> {
+        let (dir, lock) = profile()?;
+        let url = project.map_or_else(
+            || "https://flow.google.com/".into(),
+            |id| format!("https://flow.google.com/project/{id}"),
+        );
+        let mut b = Self::launch(project, mode, dir, lock, &url)?;
+        b.ready("https://flow.google.com")?;
+        Ok(b)
+    }
+    pub fn credits(mode: Mode) -> Result<Self> {
+        let (dir, lock) = profile()?;
+        let mut browser = Self::launch(None, mode, dir, lock, "about:blank")?;
+        browser.call("Network.enable", json!({}))?;
+        let navigation =
+            browser.call("Page.navigate", json!({"url":"https://flow.google.com/"}))?;
+        ensure!(navigation["errorText"].is_null(), "Flow navigation failed");
+        browser.ready("https://flow.google.com")?;
+        Ok(browser)
+    }
+    pub(crate) fn ready(&mut self, expected: &str) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            let response = self.call_until(
+                "Runtime.evaluate",
+                json!({"expression":include_str!("ready.js"),"returnByValue":true,"awaitPromise":true,"timeout":4000}),
+                deadline,
+            )?;
+            if response.is_null() {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            ensure!(
+                response["exceptionDetails"].is_null(),
+                "page readiness check failed"
+            );
+            let state = &response["result"]["value"];
+            ensure!(
+                state["navigation_error"] != true,
+                "Chrome could not load the requested page"
+            );
+            if state["origin"] == "https://accounts.google.com"
+                || (state["origin"] == expected && state["path"] == "/about")
+            {
+                bail!("owner login required")
+            }
+            ensure!(state["challenge"] != true, "security challenge");
+            if state["origin"] == expected && state["ready"] == true {
+                if let Some(id) = self.project {
+                    ensure!(state["path"] == format!("/project/{id}"), "wrong project")
+                }
+                return Ok(());
+            }
+        }
+        bail!("Flow unavailable or signed out")
+    }
+    pub fn begin_capture(&mut self) {
+        self.submit_requests = 0;
+        self.pending.clear();
+        self.responses.clear();
+    }
+    pub fn guard_requests(&mut self, guard: impl FnMut(&Value) -> bool + Send + 'static) {
+        self.request_guard = Some(Box::new(guard));
+    }
+    fn send(&mut self, request: &Value, deadline: Instant) -> Result<()> {
+        let mut bytes = serde_json::to_vec(request)?;
+        bytes.push(0);
+        let socket = self.socket.get_mut();
+        let mut rest = bytes.as_slice();
+        while !rest.is_empty() {
+            socket.set_write_timeout(Some(remaining(deadline)?))?;
+            let n = socket.write(rest).map_err(transport_error)?;
+            ensure!(n > 0, "browser disconnected");
+            rest = &rest[n..];
+        }
+        Ok(())
+    }
+    pub fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.call_until(method, params, Instant::now() + Duration::from_secs(60))
+    }
+    fn call_until(&mut self, method: &str, params: Value, deadline: Instant) -> Result<Value> {
+        self.seq += 1;
+        let mut request = json!({"id":self.seq,"method":method,"params":params});
+        if !self.session.is_null() {
+            request["sessionId"] = self.session.clone()
+        }
+        self.send(&request, deadline)?;
+        loop {
+            let mut msg = self.receive(deadline)?;
+            if msg["id"] == self.seq {
+                let error = &msg["error"];
+                if !error.is_null() {
+                    let navigating = error["message"].as_str().is_some_and(|s| {
+                        [
+                            "Execution context was destroyed",
+                            "Cannot find context",
+                            "Cannot find default execution context",
+                            "Inspected target navigated or closed",
+                            "Promise was collected",
+                        ]
+                        .iter()
+                        .any(|m| s.contains(m))
+                    });
+                    if (method == "Runtime.evaluate"
+                        && navigating
+                        && request["params"]["expression"] == include_str!("ready.js"))
+                        || (method == "Network.getResponseBody" && error["code"] == -32000)
+                    {
+                        return Ok(Value::Null);
+                    }
+                    let code = error["code"].as_i64().unwrap_or_default();
+                    let kind = if navigating {
+                        "context changed"
+                    } else {
+                        "command rejected"
+                    };
+                    bail!("browser command failed: {method} ({kind}, CDP {code})")
+                }
+                return Ok(msg["result"].take());
+            }
+        }
+    }
+    fn receive(&mut self, deadline: Instant) -> Result<Value> {
+        let mut bytes = Vec::new();
+        loop {
+            let time = remaining(deadline)?;
+            if self.socket.buffer().is_empty() {
+                self.socket.get_ref().set_read_timeout(Some(time))?;
+            }
+            let buf = self.socket.fill_buf().map_err(transport_error)?;
+            ensure!(!buf.is_empty(), "browser disconnected");
+            let end = buf.iter().position(|&b| b == 0);
+            let len = end.unwrap_or(buf.len());
+            ensure!(bytes.len() + len < 32 << 20, "browser message too large");
+            bytes.extend_from_slice(&buf[..len]);
+            self.socket.consume(len + usize::from(end.is_some()));
+            if end.is_some() {
+                break;
+            }
+        }
+        let msg: Value = serde_json::from_slice(&bytes)?;
+        if msg["id"] == -1 {
+            ensure!(
+                msg["error"].is_null(),
+                "credit_guard: request interception failed"
+            );
+        }
+        if msg["method"] == "Fetch.requestPaused" && msg["sessionId"] == self.session {
+            let params = &msg["params"];
+            let id = params["requestId"]
+                .as_str()
+                .context("missing intercepted request id")?;
+            let allowed = self
+                .request_guard
+                .as_mut()
+                .is_some_and(|guard| guard(&params["request"]));
+            let (method, params) = if allowed {
+                ("Fetch.continueRequest", json!({"requestId":id}))
+            } else {
+                (
+                    "Fetch.failRequest",
+                    json!({"requestId":id,"errorReason":"BlockedByClient"}),
+                )
+            };
+            self.send(
+                &json!({"id":-1,"method":method,"params":params,"sessionId":self.session}),
+                deadline,
+            )?;
+            ensure!(allowed, "credit_guard: blocked request, check job status");
+        }
+        if msg["method"] == "Page.fileChooserOpened" && msg["sessionId"] == self.session {
+            self.chooser = msg["params"]["backendNodeId"].as_u64();
+        }
+        if msg["sessionId"] == self.session
+            && let Some(id) = msg["params"]["requestId"].as_str()
+        {
+            let params = &msg["params"];
+            match msg["method"].as_str() {
+                Some("Network.requestWillBeSent") if params["request"]["method"] == "POST" => {
+                    if let Some(url) = params["request"]["url"].as_str().filter(|url| batch(url)) {
+                        let rpc = request_rpc(url);
+                        if rpc
+                            .and_then(diagnostics::operation)
+                            .is_some_and(|op| op.ends_with("_submit"))
+                        {
+                            self.submit_requests += 1;
+                        }
+                        self.pending.insert(
+                            id.into(),
+                            Reply {
+                                id: id.into(),
+                                rpc: rpc.map(str::to_owned),
+                                matched: tracked_submit(&params["request"], self.project).is_some(),
+                                status: 0,
+                            },
+                        );
+                    }
+                }
+                Some("Network.responseReceived") => {
+                    if let Some(reply) = self.pending.get_mut(id)
+                        && params["response"]["url"].as_str().is_some_and(batch)
+                    {
+                        reply.status =
+                            params["response"]["status"].as_f64().unwrap_or_default() as u16;
+                    }
+                }
+                Some("Network.loadingFinished" | "Network.loadingFailed") => {
+                    if let Some(reply) = self.pending.remove(id)
+                        && (reply.status != 0 || reply.rpc.is_some())
+                    {
+                        self.responses.push(reply)
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(msg)
+    }
+    pub fn await_reply(&mut self, timeout: Duration) -> Result<()> {
+        self.await_event(timeout, |b| !b.responses.is_empty())
+    }
+    pub fn await_chooser(&mut self) -> Result<()> {
+        self.await_event(Duration::from_secs(3), |b| b.chooser.is_some())
+    }
+    fn await_event(&mut self, timeout: Duration, ready: impl Fn(&Self) -> bool) -> Result<()> {
+        let start = std::time::Instant::now();
+        while !ready(self) && start.elapsed() < timeout {
+            if self.socket.buffer().is_empty() {
+                let mut fd = libc::pollfd {
+                    fd: self.socket.get_ref().as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                let remaining = timeout.saturating_sub(start.elapsed()).as_millis() as i32;
+                match unsafe { libc::poll(&mut fd, 1, remaining) } {
+                    0 => break,
+                    -1 => {
+                        let e = io::Error::last_os_error();
+                        if e.kind() == io::ErrorKind::Interrupted {
+                            continue;
+                        }
+                        return Err(e.into());
+                    }
+                    _ => {}
+                }
+            }
+            self.receive(start + timeout)?;
+        }
+        Ok(())
+    }
+    pub fn eval(&mut self, expr: &str) -> Result<Value> {
+        self.evaluate(expr, false)
+    }
+    fn evaluate(&mut self, expr: &str, file_chooser: bool) -> Result<Value> {
+        let mut r = self.call(
+            "Runtime.evaluate",
+            json!({"expression":expr,"returnByValue":true,"awaitPromise":true,"timeout":45000,"userGesture":file_chooser}),
+        )?;
+        ensure!(r["exceptionDetails"].is_null(), "browser operation failed");
+        Ok(r["result"]["value"].take())
+    }
+    pub fn action(&mut self, op: &str, data: &Value) -> Result<Value> {
+        let script = include_str!("flow.js");
+        #[cfg(test)]
+        let script = self.fixture.as_ref().map_or_else(
+            || script.to_owned(),
+            |f| script.replace("https://flow.google.com", &f.origin),
+        );
+        let v = self.evaluate(
+            &format!("({script})({},{})", json!(op), data),
+            op == "upload",
+        )?;
+        if let Some(error) = v["error"].as_str() {
+            bail!("Flow stopped: {error}")
+        }
+        Ok(v)
+    }
+}
+
+fn profile() -> Result<(PathBuf, fs::File)> {
+    let root = home()?;
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join("lock"))?;
+    lock.lock().context("profile lock failed")?;
+    let dir = root.join("profile");
+    ensure!(
+        !dir.join("SingletonLock").is_symlink(),
+        "profile open in another browser"
+    );
+
+    Ok((dir, lock))
+}
+pub fn login() -> Result<Value> {
+    use std::io::IsTerminal;
+    ensure!(
+        io::stdin().is_terminal() && std::env::var_os("DISPLAY").is_some(),
+        "owner login requires a terminal and a private display"
+    );
+    let (dir, _lock) = profile()?;
+    let status = chrome(&dir, false)
+        .arg("https://flow.google.com/")
+        .status()?;
+    ensure!(status.success(), "browser exited unsuccessfully");
+    Ok(json!({"browser_closed":true,"verify":"gflow-rs projects"}))
+}
+
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+pub(crate) use tests::serve_test_page;

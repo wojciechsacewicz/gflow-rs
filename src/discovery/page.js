@@ -1,0 +1,98 @@
+async (op,j) => {
+  const fail=error=>{throw {error}}
+  const all=(s,p=document)=>[...p.querySelectorAll(s)].filter(e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden')
+  const one=(a,error)=>a.length===1?a[0]:fail(error)
+  const enabled=e=>!e.disabled&&e.getAttribute('aria-disabled')!=='true'
+  const icons=e=>all('mat-icon,.google-symbols',e).map(i=>i.textContent.trim())
+  const label=e=>{
+    const node=e.cloneNode(true)
+    node.querySelectorAll('mat-icon,.google-symbols').forEach(i=>i.remove())
+    return node.textContent.replace(/\s+/g,' ').trim()
+  }
+  const route=j?.project?'/project/'+j.project:'/'
+  const guard=()=>{
+    if(location.origin!=='https://flow.google.com')fail('unexpected origin')
+    if(all('iframe[src*="recaptcha/api2/bframe"]').length)fail('security challenge')
+    if(all('flow-upload-consent-dialog,[role=dialog],.prompt-warning-button').length)fail('confirmation required')
+  }
+  const wait=async(test,error)=>{
+    for(let i=0;i<200;i++){
+      guard()
+      if(location.pathname!==route){
+        if(op!=='select_title'||location.pathname!=='/')fail('unexpected page')
+      }else if(test())return
+      await new Promise(resolve=>setTimeout(resolve,40))
+    }
+    fail(error)
+  }
+  const checkTarget=e=>{
+    const r=e.getBoundingClientRect()
+    if(!enabled(e)||!e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))fail('control blocked')
+  }
+  try{
+    if(op==='home'||op==='create'){
+      const buttons=()=>all('flow-projects-page button').filter(e=>icons(e).includes('add'))
+      await wait(()=>buttons().length,'project creation control missing')
+      const button=one(buttons(),'ambiguous creation control')
+      if(op==='create'){
+        checkTarget(button)
+        button.click()
+      }
+      return {ready:true}
+    }
+    if(op==='select_title'||op==='check_title'){
+      const titles=()=>all('flow-editable-text input')
+      await wait(()=>titles().length,'project title unavailable')
+      const field=one(titles(),'ambiguous project title')
+      checkTarget(field)
+      if(field.readOnly)fail('read-only project title')
+      if(op==='select_title'){
+        field.focus()
+        field.select()
+      }else if(field.value!==j.name)fail('title edit lost')
+      if(document.activeElement!==field)fail('title focus lost')
+      return {ready:true}
+    }
+    if(op!=='options')fail('invalid operation')
+    const panes=()=>all('.cdk-overlay-pane').filter(p=>all('[role=radiogroup]',p).length)
+    const panel=()=>one(panes(),'ambiguous settings')
+    const sameModel=()=>{
+      const buttons=all('button:not(.aspect-ratio-menu-trigger)',panel()).filter(e=>icons(e).includes('arrow_drop_down'))
+      return buttons.length===1&&label(buttons[0])===j.model
+    }
+    await wait(()=>sameModel()&&all('flow-credit-cost-label.settings-credit-cost',panel()).length,'model settings unavailable')
+    const groups=all('[role=radiogroup]',panel()).map(g=>all('[role=radio]',g))
+    const radios=groups.flat().filter(enabled)
+    const tokens=radios.map(label)
+    const unique=items=>[...new Set(items)]
+    const resolution=unique(tokens.filter(s=>/^\d+(?:\.\d+)?[kp]$/i.test(s)))
+    const count=unique(tokens.filter(s=>/^x\d+$/i.test(s)).map(s=>Number(s.slice(1))))
+    const scales=all('flow-duration-slider input[type=range]',panel()).filter(enabled)
+    let duration=unique(tokens.filter(s=>/^\d+s$/i.test(s)).map(s=>Number(s.slice(0,-1))))
+    if(scales.length===1&&scales[0].min==='0'&&['7','12'].includes(scales[0].max)&&scales[0].step==='1'){
+      duration=Array.from({length:Number(scales[0].max)+1},(_,i)=>i+3)
+    }
+    const thinkingGroups=groups.filter(group=>[2,3].includes(group.length)&&group.every(e=>!icons(e).length&&!/\d/.test(label(e))))
+    const thinking=[]
+    if(j.mode==='image'&&thinkingGroups.length===1){
+      const group=thinkingGroups[0]
+      const levels=group.length===3?['low','medium','high']:['low','high']
+      group.forEach((e,i)=>{if(enabled(e))thinking.push(levels[i])})
+    }
+    const ratios={crop_square:'1:1',crop_16_9:'16:9',crop_9_16:'9:16',crop_landscape:'4:3',crop_portrait:'3:4'}
+    let aspects=unique(radios.flatMap(icons).map(icon=>ratios[icon]).filter(Boolean))
+    const triggers=all('.aspect-ratio-menu-trigger',panel())
+    const menu=()=>all('.cdk-overlay-pane [role=menuitemradio]')
+    if(triggers.length){
+      if(menu().length)fail('another aspect menu already open')
+      const toggle=one(triggers,'ambiguous aspect control')
+      checkTarget(toggle)
+      toggle.click()
+      await wait(()=>menu().length,'aspect options unavailable')
+      aspects=unique(menu().filter(enabled).map(e=>label(e).match(/(?<![\d:])\d+:\d+(?![\d:])/)?.[0]).filter(Boolean))
+    }
+    if(!sameModel()||!aspects.length||!count.length)fail('incomplete or changed settings')
+    return {project:j.project,model:j.model,mode:j.mode,references:j.references,aspect_menu:!!triggers.length,
+      aspects,count,resolution,thinking,duration,submitted:false,source:'composer'}
+  }catch(e){return {error:e.error||'unrecognized Flow page'}}
+}

@@ -1,0 +1,63 @@
+use super::*;
+
+#[test]
+fn balance_reads_only_measured_shapes() {
+    for (encoded, expected) in [
+        (json!([54, 0, 8, 1, null, 54, [1]]), Some(54)),
+        (json!([0]), Some(0)),
+        (json!([null, null, 2, 2, null, null, [1, 2]]), Some(0)),
+        (json!([null, null, 2, 2, null, 4, [1, 2]]), None),
+        (json!([null]), None),
+        (json!([false]), None),
+        (json!([-1]), None),
+        (json!({"0":600}), None),
+    ] {
+        assert_eq!(balance(&encoded).ok(), expected);
+    }
+}
+
+#[test]
+fn balance_reply_must_match_one_frame() -> Result<()> {
+    let frame = r#"[["wrb.fr","nzlxg","[50,0,8,1,null,50,[1]]"]]"#;
+    let unrelated = r#"[["wrb.fr","jHPbke","[10]"]]"#;
+    let mixed = format!(")]}}'\n354\n{unrelated}\n{frame}");
+    assert_eq!(balance(&payload(&mixed, "nzlxg")?.unwrap())?, 50);
+    assert!(payload(&format!("{frame}\n{frame}"), "nzlxg").is_err());
+    assert!(payload(unrelated, "nzlxg")?.is_none());
+    assert!(payload(r#"[["wrb.fr","nzlxg",null]]"#, "nzlxg").is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Chrome and an isolated network namespace"]
+fn browser_reads_enabled_settings_and_rejects_an_overlay() -> Result<()> {
+    let id = Uuid::new_v4();
+    let html = r#"<link rel="icon" href="data:,">
+        <button class="settings-trigger-button">Options</button>
+        <div class="cdk-overlay-pane">
+          <button>Studio<mat-icon>arrow_drop_down</mat-icon></button>
+          <div role="radiogroup"><button role="radio">1K</button><button role="radio" disabled>4K</button><button role="radio">3K</button></div>
+          <div role="radiogroup"><button role="radio">x1</button><button role="radio" aria-disabled="true">x2</button></div>
+          <div role="radiogroup"><button role="radio">A</button><button role="radio">B</button></div>
+          <flow-credit-cost-label class="settings-credit-cost">0</flow-credit-cost-label>
+          <button class="aspect-ratio-menu-trigger" onclick="document.querySelector('section').hidden=false">1:1</button>
+        </div>
+        <section class="cdk-overlay-pane" hidden><button role="menuitemradio">1:1</button><button role="menuitemradio">Wide 21:9</button><button disabled role="menuitemradio">4:5</button></section>"#;
+    let (mut b, origin) = browser::serve_test_page(html.into(), id, browser::Mode::Headless)?;
+    let script = include_str!("page.js").replace("https://flow.google.com", &origin);
+    let call = format!(
+        "({script})('options',{})",
+        json!({"project":id,"mode":"image","model":"Studio"})
+    );
+    let settings = b.eval(&call)?;
+    assert_eq!(settings["aspects"], json!(["1:1", "21:9"]), "{settings}");
+    assert_eq!(settings["resolution"], json!(["1K", "3K"]));
+    assert_eq!(settings["count"], json!([1]));
+    assert_eq!(settings["thinking"], json!(["low", "high"]));
+    b.eval(
+        r#"document.body.insertAdjacentHTML('beforeend','<div role="dialog">Blocking</div>');true"#,
+    )?;
+    assert_eq!(b.eval(&call)?["error"], "confirmation required");
+
+    Ok(())
+}

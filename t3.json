@@ -1,0 +1,14 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "scripts": [
+    {
+      "name": "Fetch Rust dependencies",
+      "command": "./scripts/setup-worktree",
+      "icon": "configure",
+      "runOnWorktreeCreate": true,
+      "async": true
+    },
+    { "name": "Check changes", "command": "./scripts/check --worktree", "icon": "lint" },
+    { "name": "Run all checks", "command": "./scripts/check --full", "icon": "test" }
+  ]
+}

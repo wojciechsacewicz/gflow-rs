@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+wc -c AGENTS.md
+test "$(wc -c < AGENTS.md)" -le 1500
+grep -Eq '^@(\./)?AGENTS\.md$' CLAUDE.md

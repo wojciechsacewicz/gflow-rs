@@ -1,0 +1,240 @@
+use super::*;
+
+const UNUSUAL: &str = "PUBLIC_ERROR_UNUSUAL_ACTIVITY";
+const ERROR_INFO: &str = "type.googleapis.com/google.rpc.ErrorInfo";
+
+pub fn operation(rpc: &str) -> Option<&'static str> {
+    match rpc {
+        "ogiZ0b" | "Z9cAtf" => Some("image_submit"),
+        "iFxMud" => Some("image_status"),
+        "maseQ" => Some("image_upload"),
+        "fZytfe" | "jIps6" | "YhhmEf" | "eb1hJf" | "MZZa6b" | "nprQif" => Some("video_submit"),
+        "jwpduf" | "as29s" => Some("video_status"),
+        _ => None,
+    }
+}
+
+pub fn matches_mode(op: &str, video: bool) -> bool {
+    op.starts_with(if video { "video" } else { "image" })
+}
+
+fn matches_job(frame: &Value, video: bool) -> bool {
+    frame[1]
+        .as_str()
+        .and_then(operation)
+        .is_some_and(|op| matches_mode(op, video))
+}
+
+pub fn is_submit(frame: &Value) -> bool {
+    frame[1]
+        .as_str()
+        .and_then(operation)
+        .is_some_and(|op| op.ends_with("_submit"))
+}
+
+fn unusual(v: &Value) -> bool {
+    match v {
+        Value::Array(values) => values.iter().any(unusual),
+        Value::Object(map) => map.values().any(unusual),
+        _ => v == UNUSUAL,
+    }
+}
+
+pub fn inspect(
+    text: &str,
+    http: u16,
+    request_rpc: Option<&str>,
+    video: bool,
+    prior: bool,
+    diag: &mut Value,
+) -> Result<Vec<Value>> {
+    let mut frames = Vec::new();
+    let mut malformed = false;
+    for line in text.lines().map(str::trim).filter(|s| s.starts_with('[')) {
+        if let Ok(rows) = serde_json::from_str::<Vec<Value>>(line) {
+            frames.extend(rows.into_iter().filter(|row| row[0] == "wrb.fr"));
+        } else {
+            malformed = true;
+        }
+    }
+
+    let mut failure = None;
+    for f in &frames {
+        let rpc = f[1].as_str().unwrap_or_default();
+        let kind = operation(rpc);
+        let matching = matches_job(f, video);
+        let details = &f[5][2];
+        let security = unusual(f)
+            || f[2].as_str().is_some_and(|body| {
+                body.contains(UNUSUAL)
+                    && serde_json::from_str::<Value>(body).map_or(true, |value| unusual(&value))
+            });
+        let explicit = details
+            .as_array()
+            .is_some_and(|a| a.iter().any(|e| e[0] == ERROR_INFO && e[1][0] == UNUSUAL));
+        if !security && !(matching && f[2].is_null() && details.is_array()) {
+            continue;
+        }
+        let refused = matching
+            && is_submit(f)
+            && request_rpc == Some(rpc)
+            && http == 200
+            && f.get(2).is_some_and(Value::is_null)
+            && f[5][0] == 7
+            && explicit
+            && frames.len() == 1
+            && !prior
+            && !malformed;
+        let info = json!({"rpc":kind.map(|_|rpc),"operation":kind.unwrap_or("unknown"),
+            "http_status":http,"rpc_status":f[5][0].as_u64().filter(|x|*x<=16),
+            "refused":refused,"reason":if security{UNUSUAL}else{"rpc_error"}});
+        if security {
+            *diag = info;
+            bail!("Flow security warning ({UNUSUAL}), owner review required");
+        }
+        failure = Some(info);
+    }
+    if http == 403 || ((frames.is_empty() || malformed) && text.contains(UNUSUAL)) {
+        *diag = json!({"operation":"unknown","http_status":http,"refused":false,"reason":if http==403{"http_forbidden"}else{"unparsed_security_warning"}});
+        bail!("security challenge, owner review required")
+    }
+    if let Some(info) = failure {
+        *diag = info;
+        bail!("Flow operation failed, check job status")
+    }
+    if http != 200 {
+        *diag =
+            json!({"operation":"unknown","http_status":http,"refused":false,"reason":"http_error"});
+        bail!("unexpected Flow HTTP status {http}")
+    }
+    frames.retain(|f| matches_job(f, video));
+    Ok(frames)
+}
+
+#[derive(Debug)]
+pub struct JobReport(pub Value);
+
+impl std::fmt::Display for JobReport {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(self.0["detail"].as_str().unwrap_or("Flow job stopped"))
+    }
+}
+impl std::error::Error for JobReport {}
+
+pub fn stopped(mut report: Value, diag: Value, error: &anyhow::Error) -> JobReport {
+    if report["state"] == "preparing" {
+        report["state"] = json!("stopped_before_submit");
+    } else if diag["response"]["refused"] == true {
+        report["state"] = json!("refused");
+    }
+    report["retry"] = json!(false);
+    report["diagnostics"] = diag;
+    report["detail"] = json!(format!("{error:#}"));
+    JobReport(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const DENIED: &str = r#"[["wrb.fr","ogiZ0b",null,null,null,[7,null,[["type.googleapis.com/google.rpc.ErrorInfo",["PUBLIC_ERROR_UNUSUAL_ACTIVITY"]]]],"generic"]]"#;
+
+    #[test]
+    fn only_a_matching_submit_can_be_identified_as_refused() {
+        for (rpc, http, tracked, prior, expected) in [
+            ("ogiZ0b", 200, true, false, true),
+            ("Z9cAtf", 200, true, false, true),
+            ("iFxMud", 200, true, false, false),
+            ("YhhmEf", 200, true, false, false),
+            ("ogiZ0b", 200, true, true, false),
+            ("ogiZ0b", 200, false, false, false),
+            ("ogiZ0b", 500, true, false, false),
+        ] {
+            let text = DENIED.replace("ogiZ0b", rpc);
+            let mut diag = Value::Null;
+            let error =
+                inspect(&text, http, tracked.then_some(rpc), false, prior, &mut diag).unwrap_err();
+            assert!(security_stop(&error.to_string()));
+            assert_eq!(diag["refused"], expected, "{diag}");
+            assert_eq!(diag["rpc"], rpc);
+            assert_eq!(diag["http_status"], http);
+            assert_eq!(diag["rpc_status"], 7);
+        }
+    }
+
+    #[test]
+    fn mixed_replies_stop_without_leaking_data_or_claiming_refusal() {
+        let ok = r#"[["wrb.fr","Z9cAtf","[\"PRIVATE_PROMPT PUBLIC_ERROR_UNUSUAL_ACTIVITY\"]"]]"#;
+        let mut diag = Value::Null;
+        assert!(inspect(ok, 200, Some("Z9cAtf"), false, false, &mut diag).is_ok());
+        let error = inspect(
+            &format!("{ok}\n{DENIED}"),
+            200,
+            Some("ogiZ0b"),
+            false,
+            false,
+            &mut diag,
+        )
+        .unwrap_err();
+        assert!(security_stop(&error.to_string()));
+        assert_eq!(diag["refused"], false);
+        assert!(!diag.to_string().contains("PRIVATE_PROMPT"));
+        let other = DENIED.replace("ogiZ0b", "private_unknown_call");
+        assert!(inspect(&other, 200, None, false, false, &mut diag).is_err());
+        assert_eq!(diag["refused"], false);
+        assert!(!diag.to_string().contains("private_unknown_call"));
+        assert!(
+            inspect(
+                "PUBLIC_ERROR_UNUSUAL_ACTIVITY",
+                200,
+                None,
+                false,
+                false,
+                &mut diag
+            )
+            .is_err()
+        );
+        assert_eq!(diag["refused"], false);
+    }
+
+    #[test]
+    fn ambiguous_warning_keeps_status_uncertain_through_worker_and_cli() {
+        for (rpc, expected) in [
+            ("ogiZ0b", "refused"),
+            ("iFxMud", "submission_uncertain"),
+            ("jwpduf", "submission_uncertain"),
+        ] {
+            let mut diagnostics = json!({});
+            let err = inspect(
+                &DENIED.replace("ogiZ0b", rpc),
+                200,
+                Some(rpc),
+                false,
+                false,
+                &mut diagnostics["response"],
+            )
+            .unwrap_err();
+            let report = stopped(json!({"state":"submission_uncertain"}), diagnostics, &err);
+            let worker = response(Err(report.into()));
+            let output = response(Err(JobReport(worker.clone()).into()));
+            assert_eq!(output, worker);
+            assert_eq!(output["code"], "generation_paused");
+            assert_eq!(output["state"], expected);
+            assert_eq!(output["retry"], false);
+        }
+    }
+
+    #[test]
+    fn warning_in_status_payload_or_another_frame_cannot_confirm_a_refusal() {
+        let mut diag = Value::Null;
+        let payload = r#"[["wrb.fr","iFxMud","[\"PUBLIC_ERROR_UNUSUAL_ACTIVITY\"]"]]"#;
+        let err = inspect(payload, 200, Some("iFxMud"), false, false, &mut diag).unwrap_err();
+        assert!(security_stop(&err.to_string()));
+        assert_eq!(diag["refused"], false);
+        let status = r#"[["wrb.fr","iFxMud","[1]"]]"#;
+        for text in [format!("{status}\n{DENIED}"), format!("{DENIED}\n{status}")] {
+            let err = inspect(&text, 200, Some("ogiZ0b"), false, false, &mut diag).unwrap_err();
+            assert!(security_stop(&err.to_string()));
+            assert_eq!(diag["refused"], false);
+        }
+    }
+}

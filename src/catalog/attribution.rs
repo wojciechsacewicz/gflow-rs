@@ -1,0 +1,272 @@
+use super::*;
+use std::collections::{BTreeMap, HashSet};
+
+fn uuid(value: &Value) -> Option<Uuid> {
+    value.as_str()?.parse::<Uuid>().ok().filter(|v| !v.is_nil())
+}
+
+fn image_link(node: &Value, media_id: Uuid) -> Option<String> {
+    let mut rows = Vec::new();
+    media::walk(node, &mut rows);
+    let mut source = None;
+    for row in rows {
+        if uuid(&row[0]).is_some()
+            && uuid(&row[1]).is_some()
+            && uuid(&row[2]).is_some_and(|id| id != media_id)
+        {
+            return None;
+        }
+        for link in row
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(media::original_image)
+        {
+            if source.as_ref().is_some_and(|v| v != &link) {
+                return None;
+            }
+            source = Some(link);
+        }
+    }
+    source
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Debug)]
+#[serde(rename_all = "snake_case")]
+enum Evidence {
+    AwaitingSubmit,
+    MatchedReply,
+    Identified,
+}
+
+pub(crate) struct Capture<'a> {
+    job: &'a Job,
+    evidence: Evidence,
+    excluded: HashSet<Uuid>,
+    named: HashSet<Uuid>,
+    known: BTreeMap<Uuid, Asset>,
+    results: BTreeMap<Uuid, String>,
+}
+
+impl<'a> Capture<'a> {
+    pub fn new(job: &'a Job, before: &Value) -> Result<Self> {
+        let mut excluded = before["tiles"]
+            .as_array()
+            .context("missing grid baseline")?
+            .iter()
+            .filter_map(|t| uuid(&t[0]))
+            .collect::<HashSet<_>>();
+        excluded.extend(job.ref_ids.iter().chain(&job.frame_ids));
+        excluded.insert(job.project);
+        Ok(Self {
+            job,
+            excluded,
+            evidence: Evidence::AwaitingSubmit,
+            named: HashSet::new(),
+            known: BTreeMap::new(),
+            results: BTreeMap::new(),
+        })
+    }
+
+    pub fn matched(&self) -> bool {
+        self.evidence != Evidence::AwaitingSubmit
+    }
+
+    pub fn metadata(&self) -> Vec<Asset> {
+        self.known.values().copied().collect()
+    }
+
+    pub fn report(&self, diag: &mut Value) {
+        diag["submit_seen"] = json!(self.matched());
+        diag["evidence"] = json!(self.evidence);
+        diag["media_ids"] = json!(self.known.keys().collect::<Vec<_>>());
+    }
+
+    fn identify(&mut self, media_id: Uuid, workflow: Uuid) -> Result<bool> {
+        if self.excluded.contains(&media_id) || self.excluded.contains(&workflow) {
+            return Ok(false);
+        }
+        let entry = self.known.entry(media_id).or_insert(Asset {
+            media_id,
+            workflow_id: Some(workflow),
+            bytes: None,
+        });
+        ensure!(
+            entry.workflow_id == Some(workflow)
+                && self.known.len() <= usize::from(self.job.count.context("missing count")?),
+            "ambiguous Flow results"
+        );
+        self.evidence = Evidence::Identified;
+        Ok(true)
+    }
+
+    pub fn observe(&mut self, frames: &[Value], matched_rpc: Option<&str>) -> Result<()> {
+        for frame in frames {
+            let Some(rpc) = frame[1].as_str() else {
+                continue;
+            };
+            let submit = diagnostics::is_submit(frame);
+            if submit {
+                ensure!(
+                    matched_rpc == Some(rpc) && !self.matched(),
+                    "ambiguous submit response"
+                );
+                self.evidence = Evidence::MatchedReply;
+            }
+            if !self.matched() {
+                continue;
+            }
+            let Some(text) = frame[2].as_str() else {
+                continue;
+            };
+            let payload: Value = serde_json::from_str(text)?;
+            let mut nodes = vec![];
+            media::walk(&payload, &mut nodes);
+            if rpc == "Z9cAtf" {
+                self.named.extend(
+                    nodes
+                        .iter()
+                        .flat_map(|node| node.as_array().into_iter().flatten())
+                        .filter_map(uuid)
+                        .filter(|id| !self.excluded.contains(id)),
+                );
+            }
+            for &node in &nodes {
+                if self.job.duration.is_some() {
+                    if uuid(&node[1]) != Some(self.job.project) || !node[5].is_array() {
+                        continue;
+                    }
+                    let (Some(media_id), Some(workflow)) = (uuid(&node[2]), uuid(&node[0])) else {
+                        continue;
+                    };
+                    if submit {
+                        self.identify(media_id, workflow)?;
+                    }
+                    if let Some(asset) = self.known.get_mut(&media_id)
+                        && asset.workflow_id == Some(workflow)
+                        && node[5][8][0] == 3
+                        && let Some(url) = node[7][0][8]
+                            .as_str()
+                            .filter(|s| s.starts_with("https://flow-content.google/video/"))
+                    {
+                        asset.bytes = node[5][13].as_u64().filter(|v| *v > 0);
+                        self.results.insert(media_id, url.to_owned());
+                    }
+                } else if rpc == "ogiZ0b" {
+                    if let (Some(media), Some(workflow)) = (uuid(&node[0]), uuid(&node[2]))
+                        && node[6][0][7] == self.job.prompt
+                        && nodes.iter().any(|w| {
+                            uuid(&w[0]) == Some(workflow) && uuid(&w[4]) == Some(self.job.project)
+                        })
+                        && self.identify(media, workflow)?
+                        && let Some(url) = node[6][0][13].as_str()
+                    {
+                        self.results.insert(media, url.to_owned());
+                    }
+                } else if matches!(rpc, "Z9cAtf" | "iFxMud") {
+                    let ids = if node[0].as_array().is_some_and(|head| head.len() == 3) {
+                        &node[0]
+                    } else {
+                        node
+                    };
+                    if uuid(&ids[1]) != Some(self.job.project) {
+                        continue;
+                    }
+                    if let (Some(workflow), Some(media)) = (uuid(&ids[0]), uuid(&ids[2]))
+                        && (self.named.contains(&media) || self.named.contains(&workflow))
+                        && self.identify(media, workflow)?
+                        && let Some(url) = image_link(node, media)
+                    {
+                        self.results.insert(media, url);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn complete(&self) -> bool {
+        self.job.count.map(usize::from) == Some(self.results.len())
+    }
+
+    pub fn grid(&mut self, ui: &Value) -> Result<bool> {
+        if self.job.duration.is_some()
+            || self.evidence != Evidence::Identified
+            || ui["pending"] != 0
+            || self.complete()
+        {
+            return Ok(false);
+        }
+        let mut added = false;
+        for tile in ui["tiles"].as_array().context("grid unavailable")? {
+            if let Some(id) = uuid(&tile[0])
+                && self.known.contains_key(&id)
+                && !self.results.contains_key(&id)
+                && let Some(url) = tile[1].as_str().and_then(media::original_image)
+            {
+                self.results.insert(id, url);
+                added = true;
+            }
+        }
+        Ok(added)
+    }
+
+    pub fn finish(self) -> Result<Vec<(Asset, String)>> {
+        ensure!(
+            !self.results.is_empty(),
+            "no attributable result, inspect Flow"
+        );
+        self.results
+            .into_iter()
+            .map(|(id, url)| {
+                let asset = *self.known.get(&id).context("missing media identity")?;
+                Ok((asset, url))
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn grid_never_attributes_unrelated_media() -> Result<()> {
+    let (project, workflow, media, other) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let job: Job = serde_json::from_value(
+        json!({"project":project,"prompt":"PRIVATE","aspect":"16:9","count":1}),
+    )?;
+    let tile = |id: Uuid| json!({"pending":0,"tiles":[[id,"https://lh3.googleusercontent.com/asb/example"]]});
+    let frame = json!([
+        "wrb.fr",
+        "Z9cAtf",
+        json!([[workflow, project, media]]).to_string()
+    ]);
+    let mut capture = Capture::new(&job, &json!({"tiles":[]}))?;
+    assert!(!capture.grid(&tile(other))?);
+    assert!(capture.observe(std::slice::from_ref(&frame), None).is_err());
+    capture.observe(&[frame], Some("Z9cAtf"))?;
+    capture.observe(
+        &[json!([
+            "wrb.fr",
+            "iFxMud",
+            json!([
+                [workflow, project, media],
+                [
+                    Uuid::new_v4(),
+                    project,
+                    other,
+                    "https://lh3.googleusercontent.com/asb/other"
+                ]
+            ])
+            .to_string()
+        ])],
+        None,
+    )?;
+    assert!(!capture.grid(&tile(other))?);
+    assert!(!capture.complete());
+    assert!(capture.grid(&tile(media))?);
+    assert_eq!(capture.finish()?[0].0.media_id, media);
+    Ok(())
+}

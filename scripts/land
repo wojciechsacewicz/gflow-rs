@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ "$*" == "--rebase origin main --full" ]]
+exec 9>"$(git rev-parse --git-common-dir)/land.lock"
+flock -n 9
+test -z "$(git status --porcelain)"
+git fetch origin main
+git rebase origin/main
+./scripts/check --full
+git push origin HEAD:main

@@ -1,0 +1,55 @@
+<!doctype html>
+<link rel="icon" href="data:,">
+<button class="settings-trigger-button">Options</button>
+<flow-image-tile>
+  <img data-media-id="ASSET_ID" src="/asb/right" width="32" height="32">
+  <flow-tile-hover-footer><span class="footer-title">Study</span></flow-tile-hover-footer>
+</flow-image-tile>
+<main></main>
+<script>
+const main = document.querySelector('main')
+function resetPage(){
+  window.committed=0
+  window.chosen=null
+  main.innerHTML='<flow-prompt-box><button class="empty-chip">1</button><button class="empty-chip">2</button><div contenteditable="true">Text</div></flow-prompt-box>'
+  main.querySelector('.empty-chip').onclick=()=>openPicker(true)
+  main.querySelector('div').onkeydown=event=>{
+    if(event.key==='@'){event.preventDefault();openPicker(false)}
+  }
+}
+function openPicker(frame){
+  const picker=document.createElement('flow-add-menu-popover-content')
+  picker.innerHTML='<input type="text" aria-activedescendant="wrong">'
+  main.append(picker)
+  for(const name of ['wrong','right']){
+    picker.insertAdjacentHTML('beforeend','<button id="'+name+'" role="option" class="asset-item"><img src="/asb/'+name+'"><span class="asset-title">Study</span></button>')
+    picker.lastChild.onclick=()=>{
+      if(frame)commit(name)
+    }
+  }
+  const input=picker.querySelector('input')
+  input.oninput=()=>{
+    if(input.value==='Harper'){
+      picker.querySelector('#wrong .asset-title').textContent='Harper'
+    }
+  }
+  window.typed=''
+  input.onkeydown=e=>{
+    if(e.key.length===1)window.typed+=e.key
+    if(e.key==='ArrowDown')input.setAttribute('aria-activedescendant','right')
+    if(e.key==='Enter')commit(input.getAttribute('aria-activedescendant'))
+  }
+  function commit(name){
+    window.committed++
+    window.chosen=name
+    if(frame)main.querySelector('.empty-chip').outerHTML='<button class="chip-container"><img src="/asb/'+name+'" width="32" height="32"></button>'
+    else {
+      const character=input.value==='Harper'&&name==='wrong'
+      main.querySelector('div').insertAdjacentHTML('beforeend',character?
+        '<span class="mention-chip" data-reference-type="entity" data-entity-id="one">Harper</span>':
+        '<span class="mention-chip" data-reference-type="media">Study</span>')
+    }
+    picker.remove()
+  }
+}
+</script>
