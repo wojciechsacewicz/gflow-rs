@@ -39,13 +39,28 @@ jobs:
           persist-credentials: false
       - if: runner.os == 'Windows'
         run: choco install ffmpeg -y --no-progress
-      - if: runner.os == 'macOS'
+      - if: matrix.os == 'macos-15'
         run: brew list ffmpeg >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg
-      - if: runner.os != 'Linux'
+      - if: matrix.os == 'macos-15-intel'
+        name: Install pinned Intel FFmpeg tools
         run: |
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
-          cargo test --locked --bin gflow-rs -- --ignored --test-threads=1
+          cd "$RUNNER_TEMP"
+          curl -fLsS --retry 3 https://evermeet.cx/ffmpeg/ffmpeg-9.1.zip -o ffmpeg.zip
+          curl -fLsS --retry 3 https://evermeet.cx/ffmpeg/ffprobe-9.1.zip -o ffprobe.zip
+          echo '9962f7b3c01af9ac89673c91df9ef998343a280ac0857c295e2d2a301820598a  ffmpeg.zip' | shasum -a 256 -c -
+          echo 'fe81b028c213d6387a5c6b315692b3ceddcd31eb6dae55bbcae257a862573918  ffprobe.zip' | shasum -a 256 -c -
+          unzip -q ffmpeg.zip ffmpeg
+          unzip -q ffprobe.zip ffprobe
+          chmod +x ffmpeg ffprobe
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - if: runner.os != 'Linux'
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - if: runner.os != 'Linux'
+        timeout-minutes: 5
+        run: cargo test --locked
+      - if: runner.os != 'Linux'
+        timeout-minutes: 2
+        run: cargo test --locked --bin gflow-rs -- --ignored --test-threads=1
       - run: node scripts/package-native.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

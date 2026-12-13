@@ -106,7 +106,9 @@ pub fn run(b: &mut Browser, args: &[&str], input: &Value) -> Result<Value> {
         }
         Request::Doctor => {
             page(b, "home", &Value::Null)?;
-            Ok(json!({"projects_page_ready":true,"generation_paused":paused()?,"submitted":false}))
+            Ok(
+                json!({"projects_page_ready":true,"session_checked":true,"signed_in":true,"generation_paused":paused()?,"submitted":false}),
+            )
         }
         Request::Options {
             project,

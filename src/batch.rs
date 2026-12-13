@@ -191,6 +191,8 @@ impl Manifest {
 fn start(input: Value) -> Result<Value> {
     let id: Uuid = serde_json::from_value(input["id"].clone())
         .map_err(|_| anyhow::anyhow!("batch requires an ID"))?;
+    #[cfg(windows)]
+    platform::private_stdio()?;
     let mut cmd = Command::new(std::env::current_exe()?);
     platform::background(&mut cmd);
     let mut child = cmd

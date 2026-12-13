@@ -1,5 +1,6 @@
 # 0.5.3
 
+- Guide first use with a suggested next step. Login checks existing access, closes its own browser when Flow is ready and verifies the saved session.
 - Run the same CLI and stdio MCP server on macOS, Windows and Linux. Desktop workers exit after each request.
 - Discover local Chromium browsers or set an absolute executable path with `GFLOW_RS_CHROME`. Desktop jobs default to headless operation.
 - Use native pipes for browser communication and background batches. Keep the dedicated profile and the existing Linux data layout.

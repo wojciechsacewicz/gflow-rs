@@ -61,3 +61,31 @@ fn discovery_rejects_bad_requests_before_starting_a_worker() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn fresh_profile_guides_the_owner_without_opening_chrome() {
+    let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let exe = env!("CARGO_BIN_EXE_gflow-rs");
+    let check = |command: &str| {
+        let result = Command::new(exe)
+            .env("HOME", &dir)
+            .env("GFLOW_RS_CHROME", exe)
+            .env("GFLOW_RS_BROWSER", "headless")
+            .arg(command)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let root = dir.join(".local/share/gflow-rs");
+    let local = check("doctor");
+    assert_eq!(local["next"], "login");
+    assert_eq!(local["command"], "gflow-rs login");
+    assert_eq!(local["session_checked"], false);
+    assert!(!root.join("profile").exists());
+    std::fs::write(root.join("paused"), "review").unwrap();
+    let paused = check("doctor");
+    assert_eq!(paused["next"], "owner_review");
+    assert!(paused.get("command").is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}

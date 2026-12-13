@@ -120,6 +120,8 @@ fn response(r: Result<Value>) -> Value {
         let detail = format!("{e:#}");
         let code = if detail.contains(PAUSED) || security_stop(&detail) {
             "generation_paused"
+        } else if detail.contains("owner login required") {
+            "login_required"
         } else if detail.contains("credit_guard") {
             "credit_guard"
         } else if let Some(job) = e.downcast_ref::<diagnostics::JobReport>()
@@ -134,6 +136,10 @@ fn response(r: Result<Value>) -> Value {
             .downcast_ref::<diagnostics::JobReport>()
             .map(|r| r.0.clone())
             .unwrap_or_else(|| json!({}));
+        if code == "login_required" {
+            out["next"] = json!("login");
+            out["command"] = json!("gflow-rs login");
+        }
         out["code"] = json!(code);
         out["detail"] = json!(detail);
         out["retry"] = json!(false);

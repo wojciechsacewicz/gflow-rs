@@ -31,7 +31,7 @@ const TOOLS: &[Tool] = &[
     ),
     tool(
         "doctor",
-        "Check setup. Set live for Flow, add project to inspect controls without submitting.",
+        "Check setup and guide the owner through next. For login, offer gflow-rs login in a terminal. Set live to verify Flow, add project to inspect controls.",
         "live project",
         "",
     ),

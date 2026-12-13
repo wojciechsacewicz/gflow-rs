@@ -261,11 +261,37 @@ fn doctor() -> Result<Value> {
         || (available("Xvfb") && available("xauth") && available("/usr/bin/xvfb-run"));
     let private = crate::platform::private(&root)?;
     let chrome = platform::browser().is_some();
-    Ok(
-        json!({"version":env!("CARGO_PKG_VERSION"),"browser_mode":mode,
+    let paused = paused()?;
+    let busy = profile.join("SingletonLock").is_symlink()
+        || platform::file()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.join("lock"))?
+            .try_lock()
+            .is_err();
+    let next = if paused {
+        "owner_review"
+    } else if !private {
+        "check_permissions"
+    } else if !chrome {
+        "set_browser"
+    } else if !display {
+        "use_headless"
+    } else if busy {
+        "wait"
+    } else if !profile.is_dir() {
+        "login"
+    } else {
+        "doctor_live"
+    };
+    let mut result = json!({"version":env!("CARGO_PKG_VERSION"),"browser_mode":mode,
         "chrome":chrome,"display":display,"profile_present":profile.is_dir(),
-        "profile_busy":profile.join("SingletonLock").is_symlink(),"private_home":private,
+        "profile_busy":busy,"private_home":private,"next":next,
         "curl":available("curl"),"ffprobe":available("ffprobe"),
-        "generation_paused":paused()?,"session_checked":false,"live_verified":false}),
-    )
+        "generation_paused":paused,"session_checked":false,"live_verified":false});
+    if next == "login" {
+        result["command"] = json!("gflow-rs login");
+    }
+    Ok(result)
 }

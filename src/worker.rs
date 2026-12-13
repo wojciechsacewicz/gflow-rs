@@ -149,9 +149,9 @@ pub fn serve() -> Result<()> {
                 pause("Flow security refusal")?;
             }
         }
+        drop(session);
         let _ = writeln!(client, "{}", response(result));
         drop(client);
-        drop(session);
     }
     fs::remove_file(path)?;
     Ok(())

@@ -190,6 +190,31 @@ impl Browser {
         } else {
             cmd.arg(format!("--app={destination}"));
         }
+        let mut b = Self::spawn(cmd, project, mode, lock)?;
+        let targets = b.call("Target.getTargets", json!({})).context(match mode {
+            Mode::Headed => "cannot start headed browser, check display",
+            Mode::Headless => "cannot start headless Chrome",
+        })?;
+        let mut pages = targets["targetInfos"]
+            .as_array()
+            .context("no targets")?
+            .iter()
+            .filter(|t| t["type"] == "page");
+        let page = pages.next().context("no browser page")?;
+        ensure!(pages.next().is_none(), "unexpected extra browser page");
+        b.attach_page(&page["targetId"])?;
+        Ok(b)
+    }
+    fn attach_page(&mut self, id: &Value) -> Result<()> {
+        self.session = self.call(
+            "Target.attachToTarget",
+            json!({"targetId":id,"flatten":true}),
+        )?["sessionId"]
+            .clone();
+        ensure!(self.session.is_string(), "missing browser session");
+        Ok(())
+    }
+    fn spawn(mut cmd: Command, project: Option<Uuid>, mode: Mode, lock: fs::File) -> Result<Self> {
         cmd.args(["--remote-debugging-pipe", "--window-size=1440,1080"])
             .stdin(Stdio::null());
         #[cfg(unix)]
@@ -215,7 +240,7 @@ impl Browser {
         };
         #[cfg(windows)]
         let (process, socket) = Transport::spawn(cmd)?;
-        let mut b = Self {
+        Ok(Self {
             #[cfg(test)]
             fixture: None,
             request_guard: None,
@@ -231,24 +256,7 @@ impl Browser {
             responses: vec![],
             chooser: None,
             _lock: lock,
-        };
-        let targets = b.call("Target.getTargets", json!({})).context(match mode {
-            Mode::Headed => "cannot start headed browser, check display",
-            Mode::Headless => "cannot start headless Chrome",
-        })?;
-        let mut pages = targets["targetInfos"]
-            .as_array()
-            .context("no targets")?
-            .iter()
-            .filter(|t| t["type"] == "page");
-        let page = pages.next().context("no browser page")?;
-        ensure!(pages.next().is_none(), "unexpected extra browser page");
-        b.session = b.call(
-            "Target.attachToTarget",
-            json!({"targetId":page["targetId"],"flatten":true}),
-        )?["sessionId"]
-            .clone();
-        Ok(b)
+        })
     }
     pub fn open(project: Option<Uuid>, mode: Mode) -> Result<Self> {
         let (dir, lock) = profile()?;
@@ -598,7 +606,8 @@ fn profile() -> Result<(PathBuf, fs::File)> {
         .truncate(false)
         .write(true)
         .open(root.join("lock"))?;
-    lock.lock().context("profile lock failed")?;
+    lock.try_lock()
+        .context("Flow profile busy, finish login or wait for the current job")?;
     let dir = root.join("profile");
     ensure!(
         !dir.join("SingletonLock").is_symlink(),
@@ -607,22 +616,8 @@ fn profile() -> Result<(PathBuf, fs::File)> {
 
     Ok((dir, lock))
 }
-pub fn login() -> Result<Value> {
-    use std::io::IsTerminal;
-    ensure!(
-        io::stdin().is_terminal()
-            && (!cfg!(target_os = "linux")
-                || std::env::var_os("DISPLAY").is_some()
-                || std::env::var_os("WAYLAND_DISPLAY").is_some()),
-        "owner login requires a terminal and a private display"
-    );
-    let (dir, _lock) = profile()?;
-    let status = chrome(&dir, false)?
-        .arg("https://flow.google.com/")
-        .status()?;
-    ensure!(status.success(), "browser exited unsuccessfully");
-    Ok(json!({"browser_closed":true,"verify":"gflow-rs projects"}))
-}
+mod login;
+pub use login::login;
 
 #[cfg(test)]
 mod tests;
