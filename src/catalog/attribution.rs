@@ -45,6 +45,7 @@ pub(crate) struct Capture<'a> {
     excluded: HashSet<Uuid>,
     named: HashSet<Uuid>,
     known: BTreeMap<Uuid, Asset>,
+    ready: HashSet<Uuid>,
     results: BTreeMap<Uuid, String>,
 }
 
@@ -64,6 +65,7 @@ impl<'a> Capture<'a> {
             evidence: Evidence::AwaitingSubmit,
             named: HashSet::new(),
             known: BTreeMap::new(),
+            ready: HashSet::new(),
             results: BTreeMap::new(),
         })
     }
@@ -145,12 +147,21 @@ impl<'a> Capture<'a> {
                     if let Some(asset) = self.known.get_mut(&media_id)
                         && asset.workflow_id == Some(workflow)
                         && node[5][8][0] == 3
-                        && let Some(url) = node[7][0][8]
+                    {
+                        self.ready.insert(media_id);
+                        if let Some(size) = node[5][13].as_u64().filter(|v| *v > 0) {
+                            ensure!(
+                                asset.bytes.is_none_or(|old| old == size),
+                                "clip size changed"
+                            );
+                            asset.bytes = Some(size);
+                        }
+                        if let Some(url) = node[7][0][8]
                             .as_str()
                             .filter(|s| s.starts_with("https://flow-content.google/video/"))
-                    {
-                        asset.bytes = node[5][13].as_u64().filter(|v| *v > 0);
-                        self.results.insert(media_id, url.to_owned());
+                        {
+                            self.results.insert(media_id, url.to_owned());
+                        }
                     }
                 } else if rpc == "ogiZ0b" {
                     if let (Some(media), Some(workflow)) = (uuid(&node[0]), uuid(&node[2]))
@@ -159,9 +170,9 @@ impl<'a> Capture<'a> {
                             uuid(&w[0]) == Some(workflow) && uuid(&w[4]) == Some(self.job.project)
                         })
                         && self.identify(media, workflow)?
-                        && let Some(url) = node[6][0][13].as_str()
+                        && let Some(url) = node[6][0][13].as_str().and_then(media::original_image)
                     {
-                        self.results.insert(media, url.to_owned());
+                        self.results.insert(media, url);
                     }
                 } else if matches!(rpc, "Z9cAtf" | "iFxMud") {
                     let ids = if node[0].as_array().is_some_and(|head| head.len() == 3) {
@@ -181,6 +192,39 @@ impl<'a> Capture<'a> {
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    pub fn needs_editor(&self, idle: bool) -> bool {
+        self.job.duration.is_some()
+            && !self.complete()
+            && self.job.count.map(usize::from) == Some(self.known.len())
+            && (idle || self.ready.len() == self.known.len())
+    }
+
+    pub fn recover_video(&mut self, b: &mut Browser) -> Result<()> {
+        ensure!(
+            self.needs_editor(true) && b.submit_requests == 1,
+            "unconfirmed video submission"
+        );
+        for asset in self.metadata() {
+            if self.results.contains_key(&asset.media_id) {
+                continue;
+            }
+            let source = remote::video(b, self.job.project, asset)?;
+            ensure!(
+                b.submit_requests == 1,
+                "ambiguous submit count, inspect Flow"
+            );
+            self.known.insert(
+                asset.media_id,
+                Asset {
+                    bytes: source.bytes,
+                    ..asset
+                },
+            );
+            self.results.insert(asset.media_id, source.url);
         }
         Ok(())
     }
@@ -268,5 +312,58 @@ fn grid_never_attributes_unrelated_media() -> Result<()> {
     assert!(!capture.complete());
     assert!(capture.grid(&tile(media))?);
     assert_eq!(capture.finish()?[0].0.media_id, media);
+    Ok(())
+}
+
+#[test]
+fn editor_recovery_requires_confirmed_video_identity() -> Result<()> {
+    let (project, workflow, id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let job: Job = serde_json::from_value(
+        json!({"project":project,"prompt":"turn","aspect":"16:9","duration":5,"count":1}),
+    )?;
+    let mut capture = Capture::new(&job, &json!({"tiles":[]}))?;
+    let record = |rpc: &str, w: Uuid, status: u8| {
+        json!([
+            "wrb.fr",
+            rpc,
+            json!([[
+                w,
+                project,
+                id,
+                null,
+                null,
+                [null, null, null, null, null, null, null, null, [status]]
+            ]])
+            .to_string()
+        ])
+    };
+    let done = record("jwpduf", workflow, 3);
+    capture.observe(std::slice::from_ref(&done), None)?;
+    assert!(!capture.needs_editor(true));
+    capture.observe(&[record("YhhmEf", workflow, 6)], Some("YhhmEf"))?;
+    capture.observe(&[record("jwpduf", Uuid::new_v4(), 3)], None)?;
+    assert!(!capture.needs_editor(false));
+    assert!(capture.needs_editor(true));
+    capture.observe(&[done], None)?;
+    assert!(capture.needs_editor(false));
+    let mut payload: Value =
+        serde_json::from_str(record("as29s", workflow, 3)[2].as_str().unwrap())?;
+    payload[0].as_array_mut().unwrap().extend([
+        Value::Null,
+        json!([[
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            "https://flow-content.google/video/sample"
+        ]]),
+    ]);
+    capture.observe(&[json!(["wrb.fr", "as29s", payload.to_string()])], None)?;
+    assert!(!capture.needs_editor(true));
+    assert_eq!(capture.finish()?[0].0.media_id, id);
     Ok(())
 }

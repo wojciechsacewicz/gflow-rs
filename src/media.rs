@@ -20,14 +20,51 @@ pub fn original_image(src: &str) -> Option<String> {
     if src.starts_with("https://flow-content.google/image/") {
         return Some(src.to_owned());
     }
-    let path = src.strip_prefix("https://lh3.googleusercontent.com/asb/")?;
-    let token = path.split('=').next()?;
+    let prefix = [
+        "https://flow.google.com/asb/",
+        "https://lh3.googleusercontent.com/asb/",
+    ]
+    .into_iter()
+    .find(|host| src.starts_with(host))?;
+    let token = src[prefix.len()..].split('=').next()?;
     (!token.is_empty()
         && token
             .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'))
-    .then(|| format!("https://lh3.googleusercontent.com/asb/{token}=s0"))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
+    .then(|| format!("{prefix}{token}=s0"))
 }
+
+pub fn save_result(
+    b: &mut Browser,
+    url: &str,
+    target: &Path,
+    aspect: &str,
+    video: bool,
+    size: Option<u64>,
+) -> Result<Value> {
+    if video || !url.starts_with("https://flow.google.com/asb/") {
+        return download(url, target, aspect, video, size);
+    }
+    let source = original_image(url).context("invalid Flow image URL")?;
+    let data = b.original_bytes(&source)?;
+    ensure!(
+        !data.is_empty() && size.is_none_or(|n| n == data.len() as u64),
+        "invalid image length"
+    );
+    let temp = target.with_extension(format!("{}.part", Uuid::new_v4().simple()));
+    let mut file = fs::File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)?;
+    let result = file
+        .write_all(&data)
+        .map_err(Into::into)
+        .and_then(|_| finalize(&temp, target, aspect, false));
+    let _ = fs::remove_file(temp);
+    result
+}
+
 pub fn download(
     url: &str,
     target: &Path,
@@ -180,7 +217,9 @@ pub fn collect(
     let mut replies = 0;
     let mut grid_recovery = false;
     let mut seen_reply = false;
-    while start.elapsed() < Duration::from_secs(if job.duration.is_some() { 600 } else { 180 }) {
+    let mut last_activity = start;
+    let limit = Duration::from_secs(if job.duration.is_some() { 600 } else { 180 });
+    while start.elapsed() < limit {
         b.await_reply(Duration::from_millis(120))?;
         let ui = b.action("grid", &json!({"project":job.project}));
         let mut batches = Vec::new();
@@ -265,6 +304,9 @@ pub fn collect(
             b.submit_requests <= 1,
             "ambiguous submit requests, inspect Flow"
         );
+        if !batches.is_empty() {
+            last_activity = Instant::now();
+        }
         let previous_ids = capture.metadata();
         for (frames, matched_rpc) in batches {
             capture.observe(
@@ -298,7 +340,11 @@ pub fn collect(
             );
         }
         grid_recovery |= capture.grid(&ui)?;
-        if capture.complete() {
+        if ui["pending"] != 0 {
+            last_activity = Instant::now();
+        }
+        let idle = last_activity.elapsed() >= Duration::from_secs(20);
+        if capture.complete() || capture.needs_editor(idle) {
             break;
         }
         if start.elapsed().as_secs() > 15 && !capture.matched() && ui["pending"] == 0 {
@@ -309,13 +355,20 @@ pub fn collect(
         b.submit_requests == 1,
         "ambiguous submit count, inspect Flow"
     );
+    if capture.needs_editor(true) {
+        diagnostics["phase"] = json!("editor_recovery");
+        capture.recover_video(b)?;
+        catalog::record(job, dir, capture.metadata())?;
+        diagnostics["editor_recovery"] = json!(true);
+    }
     let results = capture.finish()?;
     diagnostics["phase"] = json!("download");
     let generation = start.elapsed().as_millis();
     let mut verified = vec![];
     for (asset, url) in results {
         let id = asset.media_id;
-        let file = download(
+        let file = save_result(
+            b,
             &url,
             &dir.join(format!("{id}.part")),
             job.aspect.as_deref().context("missing aspect")?,
@@ -407,4 +460,23 @@ fn pending_video_has_a_recoverable_id_without_a_signed_url() -> Result<()> {
     assert!(!manifest.contains("PRIVATE"));
     fs::remove_dir_all(&dir)?;
     Ok(())
+}
+
+#[test]
+fn original_preserves_the_flow_host_and_rejects_ambiguous_paths() {
+    for host in ["flow.google.com", "lh3.googleusercontent.com"] {
+        let base = format!("https://{host}/asb/a_B-1");
+        assert_eq!(
+            original_image(&format!("{base}=w1600")),
+            Some(format!("{base}=s0"))
+        );
+    }
+    for source in [
+        "https://flow.google.com.evil.example/asb/a",
+        "https://flow.google.com/asb/../file",
+        "https://flow.google.com/asb/a?x",
+        "https://flow.google.com/asb/=s0",
+    ] {
+        assert_eq!(original_image(source), None);
+    }
 }

@@ -16,7 +16,8 @@ pub(super) fn locate(b: &mut Browser, row: &Record, asset: Asset) -> Result<Sour
 fn image(b: &mut Browser, project: Uuid, media_id: Uuid) -> Result<Source> {
     let id = media_id.to_string();
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(8) {
+    let mut visible = false;
+    while start.elapsed() < Duration::from_secs(15) {
         let grid = b.action("grid", &json!({"project":project}))?;
         let mut matches = grid["tiles"]
             .as_array()
@@ -24,6 +25,7 @@ fn image(b: &mut Browser, project: Uuid, media_id: Uuid) -> Result<Source> {
             .iter()
             .filter(|tile| tile[0] == id);
         if let Some(tile) = matches.next() {
+            visible = true;
             ensure!(matches.next().is_none(), "ambiguous Flow media");
             if let Some(url) = tile[1].as_str().and_then(media::original_image) {
                 return Ok(Source { url, bytes: None });
@@ -31,6 +33,10 @@ fn image(b: &mut Browser, project: Uuid, media_id: Uuid) -> Result<Source> {
         }
         std::thread::sleep(Duration::from_millis(150));
     }
+    ensure!(
+        !visible,
+        "original image source unavailable for selected tile"
+    );
     bail!("image ID not visible on the project grid")
 }
 
@@ -51,9 +57,8 @@ fn current_workflow(text: &str, media_id: Uuid) -> Option<Uuid> {
     None
 }
 
-fn video(b: &mut Browser, project: Uuid, asset: Asset) -> Result<Source> {
+pub(super) fn video(b: &mut Browser, project: Uuid, asset: Asset) -> Result<Source> {
     b.call("Network.enable", json!({}))?;
-    b.begin_capture();
     let url = format!(
         "https://flow.google.com/project/{project}/edit/{}",
         asset.media_id

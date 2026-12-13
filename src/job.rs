@@ -56,6 +56,12 @@ pub(crate) fn parse(mode: &str, input: Value, browser_mode: browser::Mode) -> Re
         !j.project.is_nil() && !j.prompt.trim().is_empty() && j.prompt.len() <= 32000,
         "invalid project or prompt"
     );
+    j.prompt = j
+        .prompt
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim()
+        .to_owned();
     if let Some(level) = &mut j.thinking {
         level.make_ascii_lowercase()
     }

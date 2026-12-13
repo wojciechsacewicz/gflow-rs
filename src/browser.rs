@@ -110,6 +110,11 @@ fn transport_error(error: io::Error) -> io::Error {
 
 type RequestGuard = Box<dyn FnMut(&Value) -> bool + Send>;
 
+struct ImageRequest {
+    url: String,
+    id: Option<String>,
+}
+
 pub struct Browser {
     #[cfg(test)]
     fixture: Option<tests::Fixture>,
@@ -120,6 +125,7 @@ pub struct Browser {
     socket: BufReader<UnixStream>,
     session: Value,
     seq: u64,
+    image: Option<ImageRequest>,
     pending: std::collections::HashMap<String, Reply>,
     pub submit_requests: usize,
     pub responses: Vec<Reply>,
@@ -191,6 +197,7 @@ impl Browser {
             socket: BufReader::new(local),
             session: Value::Null,
             seq: 0,
+            image: None,
             pending: Default::default(),
             submit_requests: 0,
             responses: vec![],
@@ -392,6 +399,17 @@ impl Browser {
             && let Some(id) = msg["params"]["requestId"].as_str()
         {
             let params = &msg["params"];
+            if let Some(image) = &mut self.image
+                && msg["method"] == "Network.requestWillBeSent"
+                && params["request"]["url"] == image.url
+                && params["type"] == "Image"
+            {
+                ensure!(
+                    image.id.as_deref().is_none_or(|old| old == id),
+                    "ambiguous image request"
+                );
+                image.id = Some(id.to_owned());
+            }
             match msg["method"].as_str() {
                 Some("Network.requestWillBeSent") if params["request"]["method"] == "POST" => {
                     if let Some(url) = params["request"]["url"].as_str().filter(|url| batch(url)) {
@@ -433,6 +451,38 @@ impl Browser {
         }
         Ok(msg)
     }
+    pub fn original_bytes(&mut self, url: &str) -> Result<Vec<u8>> {
+        use base64::Engine;
+        let project = self.project.context("missing image project")?;
+        self.action("grid", &json!({"project":project}))?;
+        self.call(
+            "Network.enable",
+            json!({"maxResourceBufferSize":24<<20,"maxTotalBufferSize":32<<20}),
+        )?;
+        self.image = Some(ImageRequest {
+            url: url.to_owned(),
+            id: None,
+        });
+        let loaded = self.eval(&format!(
+            r#"(async()=>{{
+            const img=new Image()
+            img.src={}
+            await img.decode()
+            return img.naturalWidth>0
+        }})()"#,
+            json!(url)
+        ));
+        let image = self.image.take().context("missing image request")?;
+        ensure!(loaded? == true, "image did not load");
+        let id = image.id.context("unconfirmed image request")?;
+        let body = self.call("Network.getResponseBody", json!({"requestId":id}))?;
+        ensure!(
+            body["base64Encoded"] == true,
+            "missing original image bytes"
+        );
+        Ok(base64::engine::general_purpose::STANDARD
+            .decode(body["body"].as_str().context("missing image body")?)?)
+    }
     pub fn await_reply(&mut self, timeout: Duration) -> Result<()> {
         self.await_event(timeout, |b| !b.responses.is_empty())
     }
@@ -461,7 +511,8 @@ impl Browser {
                     _ => {}
                 }
             }
-            self.receive(start + timeout)?;
+            // A readable pipe may contain only the first fragment of a CDP message.
+            self.receive(Instant::now() + Duration::from_secs(8))?;
         }
         Ok(())
     }

@@ -184,3 +184,25 @@ fn rejects_draft_changed_while_waiting_for_submit() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "real Chrome on loopback only"]
+fn multiline_draft_preserves_paragraphs_and_rejects_edits() -> Result<()> {
+    let id = Uuid::new_v4();
+    let page = r#"<button class="settings-trigger-button">Options</button>
+    <div id="draft" contenteditable="true"><p>first</p><p><br></p><p>last</p></div>
+    <button><mat-icon>arrow_forward</mat-icon></button>"#;
+    let (mut b, _) = browser::serve_test_page(page.into(), id, browser::Mode::Headless)?;
+    let data = json!({"project":id,"prompt":"first\n\nlast","refs":0,"frames":0});
+    b.action("submit", &data)?;
+    b.eval("draft.innerHTML='';draft.focus();true")?;
+    b.call("Input.insertText", json!({"text":data["prompt"]}))?;
+    b.action("confirm", &data)?;
+    b.eval("draft.innerHTML='first<br><br>last';true")?;
+    b.action("confirm", &data)?;
+    b.eval("draft.innerHTML='first<br>last';true")?;
+    assert!(b.action("confirm", &data).is_err());
+    b.eval("draft.innerHTML='first<br><br>lost';true")?;
+    assert!(b.action("submit", &data).is_err());
+    Ok(())
+}

@@ -90,8 +90,16 @@ async (op,j) => {
        if(button.disabled||button.getAttribute('aria-disabled')==='true')return false
        const copy=editor().cloneNode(true)
        copy.querySelectorAll('.mention-chip').forEach(e=>e.remove())
-       const plain=copy.textContent.replace(/[\u200b\ufeff]/g,'').trim()
-       if((plain!==j.prompt.trim()&&editor().innerText.trim()!==j.prompt.trim())||chips().length!==j.refs+j.frames)fail('prompt or references changed')
+       const read=node=>{
+         if(node.nodeType===Node.TEXT_NODE)return node.data
+         if(node.nodeName==='BR')return '\n'
+         const children=[...node.childNodes]
+         if(children.length===1&&children[0].nodeName==='BR')return ''
+         const block=n=>['P','DIV'].includes(n?.nodeName)
+         return children.map((n,i)=>(i&&(block(n)||block(children[i-1]))?'\n':'')+read(n)).join('')
+       }
+       const plain=read(copy).replace(/[\u200b\ufeff]/g,'').replace(/\u00a0/g,' ').trim()
+       if(plain!==j.prompt.replace(/\u00a0/g,' ').trim()||chips().length!==j.refs+j.frames)fail('prompt or references changed')
        const rect=button.getBoundingClientRect()
        const x=rect.x+rect.width/2,y=rect.y+rect.height/2
        return button.contains(document.elementFromPoint(x,y))?{x,y}:false

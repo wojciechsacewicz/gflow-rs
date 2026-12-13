@@ -1,3 +1,10 @@
+# Unreleased
+
+- Fixed false draft mismatches when Chrome represents line breaks as paragraphs or empty blocks. A changed prompt or attachment still stops submission.
+- Fixed premature browser timeouts when a response arrived in fragments across two polling intervals.
+- Fixed original image downloads from Flow-hosted thumbnails. A visible image with an unsupported source now reports a different error from an absent tile.
+- Fixed video jobs that waited for a download link even when the editor already had the result. The CLI and MCP now check the recorded clip version without submitting another job.
+
 # 0.5.0
 
 - Discover model options, inspect credits, diagnose the local setup and create a named project.

@@ -141,6 +141,19 @@ impl Fixture {
                 break;
             }
         }
+        if header.starts_with("GET /asb/sample=s0 ") {
+            let mut png = io::Cursor::new(Vec::new());
+            image::RgbImage::new(32, 18)
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            let bytes = png.into_inner();
+            write!(
+                client,
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            )?;
+            return client.write_all(&bytes);
+        }
         if header.starts_with("POST /ping ") {
             received.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
@@ -264,6 +277,49 @@ fn command_deadline_includes_unrelated_browser_events() -> Result<()> {
     ensure!(
         start.elapsed() < Duration::from_secs(2),
         "events extended deadline"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "runs real Chrome in a loopback-only network namespace"]
+fn split_event_can_finish_after_poll_interval() -> Result<()> {
+    let (mut b, _) = serve_test_page(
+        r#"<button class="settings-trigger-button">Ready</button>"#.into(),
+        Uuid::new_v4(),
+        Mode::Headless,
+    )?;
+    let (local, mut peer) = UnixStream::pair()?;
+    let original = std::mem::replace(&mut b.socket, BufReader::new(local));
+    let event = json!({"method":"Page.fileChooserOpened","sessionId":b.session,"params":{"backendNodeId":17}});
+    peer.write_all(event.to_string().as_bytes())?;
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        peer.write_all(&[0])
+    });
+    let outcome = b.await_event(Duration::from_millis(25), |b| b.chooser.is_some());
+    writer.join().unwrap()?;
+    b.socket = original;
+    outcome?;
+    assert_eq!(b.chooser, Some(17));
+    Ok(())
+}
+
+#[test]
+#[ignore = "real Chrome on loopback only"]
+fn retrieves_original_image_in_its_project() -> Result<()> {
+    let (mut b, origin) = serve_test_page(
+        r#"<button class="settings-trigger-button">Ready</button>"#.into(),
+        Uuid::new_v4(),
+        Mode::Headless,
+    )?;
+    let data = b.original_bytes(&format!("{origin}/asb/sample=s0"))?;
+    let image = image::load_from_memory(&data)?;
+    assert_eq!((image.width(), image.height()), (32, 18));
+    b.eval("history.replaceState(null,'','/about'); true")?;
+    assert!(
+        b.original_bytes(&format!("{origin}/asb/sample=s0"))
+            .is_err()
     );
     Ok(())
 }

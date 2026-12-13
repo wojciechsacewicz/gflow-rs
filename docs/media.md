@@ -4,6 +4,12 @@ Every generation has a local job UUID (`id`). Each output has a Flow UUID (`medi
 
 Generation diagnostics show how far attribution got. `awaiting_submit` means no matched submission reply yet. `matched_reply` requires one observed request for this project and a matching RPC reply. `identified` means the reply or its linked status identified a media ID in the project. A new tile alone never counts as success. The grid can supply an image URL only for an already identified ID. These signals do not confirm billing.
 
+## When the result link is missing
+
+For images, the client can load the original through the signed-in browser when Flow displays a thumbnail on its own host. It checks the media identity, decodes the original and verifies its aspect ratio before saving. A tile with an unsupported source cannot be downloaded.
+
+For video, Flow can identify the clip before sending its download link. Once every requested clip has a confirmed ID, the client checks the editor for any missing links when all clips report completion, after 20 quiet seconds with no pending tiles, or at the end of the result wait. It verifies the project, media ID, workflow version and file size. A successful lookup sets `diagnostics.editor_recovery` to `true`. If lookup fails, keep the job ID and use `recover` later. Neither path submits another prompt.
+
 ## Pick the destination
 
 Set `out` in the job JSON. For one result, use an existing directory or a new file path such as `renders/poster.jpg`. For multiple results, use an existing directory. The CLI names each file in that directory after its media ID. Relative paths start in the caller's working directory. MCP paths start in the server's working directory.

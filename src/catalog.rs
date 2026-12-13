@@ -369,7 +369,8 @@ fn fetch(args: &[&str], input: &Value, mut browser: Option<&mut Browser>) -> Res
             ensure!(b.project == Some(row.project), "project mismatch");
             let source = remote::locate(b, &row, *asset)?;
             fs::create_dir_all(&dir)?;
-            media::download(
+            media::save_result(
+                b,
                 &source.url,
                 &dir.join(format!("{}.part", asset.media_id)),
                 &row.aspect,

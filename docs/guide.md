@@ -49,6 +49,8 @@ The table describes local validation. Flow may offer fewer options. Omitted reso
 
 Use arrays of local PNG, JPEG or WebP paths for references and frames, up to 32 MiB each. Attachments are uploaded during a real job and can remain in the project after a failure. Review any upload terms in Flow yourself.
 
+Prompts may contain line breaks. The client normalizes line endings and trims surrounding whitespace. It checks the text and attachment count again before clicking Generate. If the editor changes the content, the job stops before submission.
+
 ## MCP
 
 For clients that use an `mcpServers` configuration, add this entry. The client must be able to find the executable on its PATH.
