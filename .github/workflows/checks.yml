@@ -25,3 +25,31 @@ jobs:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: ./scripts/check --full
+
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15-intel, macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Windows'
+        run: choco install ffmpeg -y --no-progress
+      - if: runner.os == 'macOS'
+        run: brew list ffmpeg >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg
+      - if: runner.os != 'Linux'
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo test --locked --bin gflow-rs -- --ignored --test-threads=1
+      - run: node scripts/package-native.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-${{ matrix.os }}
+          path: target/packages/*/gflow-rs-*
+          if-no-files-found: error
+          retention-days: 7

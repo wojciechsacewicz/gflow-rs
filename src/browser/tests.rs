@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires an isolated network namespace and Chrome"]
 fn chrome_blank_page_both_modes() -> Result<()> {
@@ -12,7 +13,7 @@ fn chrome_blank_page_both_modes() -> Result<()> {
     );
     for mode in [Mode::Headed, Mode::Headless] {
         let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
-        fs::DirBuilder::new().mode(0o700).create(&root)?;
+        crate::platform::directory().create(&root)?;
         let dir = root.join("profile");
         let mut browser = Browser::launch(
             None,
@@ -77,6 +78,7 @@ impl Fixture {
             sync::{Arc, atomic::AtomicUsize, mpsc},
             thread,
         };
+        #[cfg(target_os = "linux")]
         ensure!(
             fs::read_to_string("/proc/net/dev")?
                 .lines()
@@ -88,7 +90,7 @@ impl Fixture {
         listener.set_nonblocking(true)?;
         let origin = format!("http://{}", listener.local_addr()?);
         let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
-        fs::DirBuilder::new().mode(0o700).create(&root)?;
+        crate::platform::directory().create(&root)?;
         let (shutdown, done) = mpsc::channel();
         let posts = Arc::new(AtomicUsize::new(0));
         let received = posts.clone();
@@ -210,7 +212,7 @@ fn cold_app_storage_and_delivery() -> Result<()> {
     let id = Uuid::new_v4();
     for n in 0..2 {
         let start = Instant::now();
-        let mut b = fixture.launch(id, Mode::Headed)?;
+        let mut b = fixture.launch(id, Mode::configured()?)?;
         let ready = start.elapsed().as_micros();
         assert_eq!(
             b.eval("localStorage.getItem('trial')")?,
@@ -283,6 +285,7 @@ fn command_deadline_includes_unrelated_browser_events() -> Result<()> {
 
 #[test]
 #[ignore = "runs real Chrome in a loopback-only network namespace"]
+#[cfg(unix)]
 fn split_event_can_finish_after_poll_interval() -> Result<()> {
     let (mut b, _) = serve_test_page(
         r#"<button class="settings-trigger-button">Ready</button>"#.into(),

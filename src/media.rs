@@ -1,7 +1,6 @@
 use super::*;
 use browser::Browser;
 use catalog::attribution::Capture;
-use std::os::unix::fs::OpenOptionsExt;
 use std::{
     io::Write,
     path::Path,
@@ -52,10 +51,9 @@ pub fn save_result(
         "invalid image length"
     );
     let temp = target.with_extension(format!("{}.part", Uuid::new_v4().simple()));
-    let mut file = fs::File::options()
+    let mut file = crate::platform::file()
         .write(true)
         .create_new(true)
-        .mode(0o600)
         .open(&temp)?;
     let result = file
         .write_all(&data)
@@ -86,10 +84,9 @@ pub fn download(
         "untrusted media URL"
     );
     let temp = target.with_extension(format!("{}.part", Uuid::new_v4().simple()));
-    let file = fs::File::options()
+    let file = crate::platform::file()
         .create_new(true)
         .write(true)
-        .mode(0o600)
         .open(&temp)?;
     let result = (|| -> Result<Value> {
         let mut curl = Command::new("curl")
@@ -194,12 +191,15 @@ pub fn inspect(target: &Path, aspect: &str, video: bool) -> Result<Value> {
 fn finalize(source: &Path, target: &Path, aspect: &str, video: bool) -> Result<Value> {
     let mut verified = inspect(source, aspect, video)?;
     let path = target.with_extension(verified["ext"].as_str().context("missing format")?);
-    fs::File::open(source)?.sync_all()?;
+    crate::platform::file()
+        .write(true)
+        .open(source)?
+        .sync_all()?;
     fs::hard_link(source, &path)
         .context("cannot save downloaded media without overwriting existing file")?;
     fs::remove_file(source)?;
     if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::File::open(dir)?.sync_all()?;
+        crate::platform::sync_dir(dir)?;
     }
     verified["path"] = json!(path);
     Ok(verified)
@@ -389,28 +389,9 @@ fn verify_actual_downloads_and_reject_bad_images() -> Result<()> {
     let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
     fs::create_dir(&dir)?;
     let part = dir.join("result.part");
-    for fmt in ["png", "mjpeg", "webp"] {
-        let generated = Command::new("ffmpeg")
-            .args([
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc=size=320x180",
-                "-frames:v",
-                "1",
-                "-c:v",
-                if fmt == "webp" { "libwebp" } else { fmt },
-                "-threads",
-                "1",
-                "-f",
-                "image2",
-                "-y",
-            ])
-            .arg(&part)
-            .status()?;
-        ensure!(generated.success(), "generate test image");
+    use image::ImageFormat::{Jpeg, Png, WebP};
+    for fmt in [Png, Jpeg, WebP] {
+        image::RgbImage::new(320, 180).save_with_format(&part, fmt)?;
         let bytes = fs::read(&part)?;
         assert!(finalize(&part, &part, "1:1", false).is_err());
         let v = finalize(&part, &part, "16:9", false)?;

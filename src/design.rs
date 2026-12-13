@@ -9,13 +9,8 @@ use quick_xml::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    ffi::CString,
     fs,
     io::{Cursor, Read, Write},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{DirBuilderExt, OpenOptionsExt},
-    },
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -71,24 +66,10 @@ fn publish(out: &Path, build: impl FnOnce(&Path) -> Result<Value>) -> Result<Val
     let parent = out.parent().context("missing output path")?;
     ensure!(!out.try_exists()?, "output already exists");
     let tmp = parent.join(format!(".gflow-design-{}", Uuid::new_v4()));
-    fs::DirBuilder::new().mode(0o700).create(&tmp)?;
+    crate::platform::directory().create(&tmp)?;
     let stage = tmp.join("result");
     let result = build(&stage).and_then(|v| {
-        let src = CString::new(stage.as_os_str().as_bytes())?;
-        let dst = CString::new(out.as_os_str().as_bytes())?;
-        // renameat2 publishes either a file or directory without replacing a concurrent writer.
-        if unsafe {
-            libc::renameat2(
-                libc::AT_FDCWD,
-                src.as_ptr(),
-                libc::AT_FDCWD,
-                dst.as_ptr(),
-                libc::RENAME_NOREPLACE,
-            )
-        } != 0
-        {
-            return Err(std::io::Error::last_os_error()).context("cannot publish design output");
-        }
+        crate::platform::publish(&stage, out).context("cannot publish design output")?;
         Ok(v)
     });
     let _ = fs::remove_dir_all(tmp);
@@ -96,10 +77,7 @@ fn publish(out: &Path, build: impl FnOnce(&Path) -> Result<Value>) -> Result<Val
 }
 
 fn read(path: &Path, limit: usize) -> Result<Vec<u8>> {
-    let file = fs::File::options()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(path)?;
+    let file = crate::platform::file().read(true).open(path)?;
     let meta = file.metadata()?;
     ensure!(
         meta.is_file() && meta.len() <= limit as u64,
@@ -134,8 +112,7 @@ fn compose(stage: &Path, layers: &[PathBuf]) -> Result<Value> {
         (1..=MAX_LAYERS).contains(&layers.len()),
         "expected 1 to 32 PNGs"
     );
-    let mut svg = fs::File::options()
-        .mode(0o600)
+    let mut svg = crate::platform::file()
         .create_new(true)
         .write(true)
         .open(stage)?;
@@ -201,7 +178,7 @@ fn extract(stage: &Path, source: &Path, out: &Path) -> Result<Value> {
     let bytes = read(source, MAX_SVG)?;
     let mut reader = NsReader::from_str(std::str::from_utf8(&bytes).context("expected UTF-8 SVG")?);
     reader.config_mut().expand_empty_elements = true;
-    fs::DirBuilder::new().mode(0o700).create(stage)?;
+    crate::platform::directory().create(stage)?;
     let (mut depth, mut root, mut total) = (0usize, false, 0);
     let mut layers = Vec::new();
     loop {

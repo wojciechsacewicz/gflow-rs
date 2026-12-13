@@ -1,7 +1,7 @@
 use super::*;
 use browser::Browser;
 use serde::Serialize;
-use std::{io::Write, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{io::Write, path::Path};
 
 pub(crate) mod attribution;
 mod output;
@@ -92,10 +92,7 @@ fn manifest(dir: &Path, id: Uuid) -> Result<Option<Record>> {
         Err(e) => return Err(e.into()),
         Ok(m) => ensure!(m.is_file() && m.len() <= 65536, "invalid media catalog"),
     }
-    let file = fs::File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)?;
+    let file = crate::platform::file().read(true).open(path)?;
     let row: Record = serde_json::from_reader(file)?;
     ensure!(row.id == id, "wrong job catalog");
     row.validate()?;
@@ -147,10 +144,9 @@ fn save(dir: &Path, row: &Record) -> Result<()> {
         "conflicting media catalog"
     );
     let temp = dir.join(format!("{}.pending", Uuid::new_v4()));
-    let mut file = fs::File::options()
+    let mut file = crate::platform::file()
         .write(true)
         .create_new(true)
-        .mode(0o600)
         .open(&temp)?;
     let commit = (|| -> Result<()> {
         file.write_all(&serde_json::to_vec(row)?)?;
@@ -165,7 +161,7 @@ fn save(dir: &Path, row: &Record) -> Result<()> {
     })();
     let _ = fs::remove_file(temp);
     commit?;
-    fs::File::open(dir)?.sync_all()?;
+    crate::platform::sync_dir(dir)?;
     Ok(())
 }
 

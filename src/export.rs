@@ -248,7 +248,7 @@ fn store(job: &Request, path: &Path, dir: &Path) -> Result<Value> {
     ensure!(enough, "export is smaller than requested");
     let ext = file["ext"].as_str().context("missing export format")?;
     let target = dir.join(format!("export.{ext}"));
-    fs::File::open(path)?.sync_all()?;
+    crate::platform::file().write(true).open(path)?.sync_all()?;
     fs::hard_link(path, &target)?;
     fs::remove_file(path)?;
     file["path"] = json!(target);
@@ -293,8 +293,7 @@ pub fn run(b: &mut Browser, input: &Value, submit: bool) -> Result<Value> {
     report["credits"] = offer["credits"].clone();
     let mut selection = report.clone();
     selection["detail_path"] = options["detail_path"].clone();
-    fs::DirBuilder::new()
-        .mode(0o700)
+    crate::platform::directory()
         .create(&dir)
         .context("could not reserve export job")?;
     report["state"] = json!(Stage::Preparing);

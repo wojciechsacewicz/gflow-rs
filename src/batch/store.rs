@@ -1,33 +1,24 @@
 use super::*;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 pub(super) struct Store(PathBuf);
 
 impl Store {
     pub fn open(id: Uuid, create: bool) -> Result<Self> {
         let root = home()?;
-        ensure!(
-            root.metadata()?.permissions().mode() & 0o077 == 0,
-            "private home required"
-        );
+        ensure!(crate::platform::private(&root)?, "private home required");
         let dir = root.join("batches").join(id.to_string());
         if create {
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&dir)?;
+            crate::platform::directory().recursive(true).create(&dir)?;
         }
         ensure!(dir.is_dir(), "batch not found");
         Ok(Self(dir))
     }
 
     fn lock(&self, name: &str) -> Result<fs::File> {
-        Ok(fs::File::options()
+        Ok(crate::platform::file()
             .create(true)
             .write(true)
             .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
             .open(self.0.join(name))?)
     }
 
@@ -51,15 +42,14 @@ impl Store {
 
     pub fn reserve(batch_id: Uuid, job_id: Uuid) -> Result<()> {
         let path = Self::claim_path(job_id)?;
-        let mut file = fs::File::options()
+        let mut file = crate::platform::file()
             .create_new(true)
             .write(true)
-            .mode(0o600)
             .open(&path)
             .context("batch row already claimed")?;
         file.write_all(batch_id.as_bytes())?;
         file.sync_all()?;
-        fs::File::open(path.parent().unwrap())?.sync_all()?;
+        crate::platform::sync_dir(path.parent().unwrap())?;
         Ok(())
     }
 
@@ -81,17 +71,15 @@ impl Store {
 
     fn save(&self, name: &str, data: &impl serde::Serialize) -> Result<()> {
         let tmp = self.0.join("pending");
-        let mut file = fs::File::options()
+        let mut file = crate::platform::file()
             .create(true)
             .write(true)
             .truncate(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
             .open(&tmp)?;
         file.write_all(&serde_json::to_vec(data)?)?;
         file.sync_all()?;
         fs::rename(tmp, self.0.join(name))?;
-        fs::File::open(&self.0)?.sync_all()?;
+        crate::platform::sync_dir(&self.0)?;
         Ok(())
     }
 

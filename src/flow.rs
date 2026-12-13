@@ -1,6 +1,6 @@
 use super::*;
 use browser::Browser;
-use std::{io::Write, os::unix::fs::OpenOptionsExt, path::Path, time::Instant};
+use std::{io::Write, path::Path, time::Instant};
 
 pub fn escape(b: &mut Browser) -> Result<()> {
     for kind in ["keyDown", "keyUp"] {
@@ -17,17 +17,15 @@ pub fn close_settings(b: &mut Browser) -> Result<()> {
 }
 pub(crate) fn save(dir: &Path, v: &Value) -> Result<()> {
     let path = dir.join("pending");
-    let mut file = fs::File::options()
+    let mut file = crate::platform::file()
         .write(true)
         .truncate(true)
         .create(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
         .open(&path)?;
     file.write_all(&serde_json::to_vec(v)?)?;
     file.sync_all()?;
     fs::rename(path, dir.join("status.json"))?;
-    fs::File::open(dir)?.sync_all()?;
+    crate::platform::sync_dir(dir)?;
     Ok(())
 }
 
@@ -55,7 +53,7 @@ impl Reservation {
         let id = job.id.context("submission requires a unique id UUID")?;
         let dir = home()?.join(id.to_string());
         fs::create_dir(&dir).context("could not reserve job id")?;
-        fs::File::open(home()?)?.sync_all()?;
+        crate::platform::sync_dir(home()?)?;
         let state = Self {
             dir,
             id,

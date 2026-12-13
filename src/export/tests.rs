@@ -87,6 +87,7 @@ fn mp4_export_checks_short_side_before_installing() -> Result<()> {
 #[test]
 #[ignore = "real Chrome download, requires loopback-only network namespace"]
 fn chrome_download_keeps_verified_original_bytes() -> Result<()> {
+    #[cfg(target_os = "linux")]
     ensure!(
         fs::read_to_string("/proc/net/dev")?
             .lines()
@@ -94,9 +95,12 @@ fn chrome_download_keeps_verified_original_bytes() -> Result<()> {
             .all(|s| s.trim_start().starts_with("lo:")),
         "expected isolation"
     );
-    for mode in [browser::Mode::Headed, browser::Mode::Headless] {
+    for mode in [browser::Mode::Headed, browser::Mode::Headless]
+        .into_iter()
+        .filter(|mode| cfg!(target_os = "linux") || *mode == browser::Mode::Headless)
+    {
         let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
-        fs::DirBuilder::new().mode(0o700).create(&root)?;
+        crate::platform::directory().create(&root)?;
         let stage = root.join("incoming");
         fs::create_dir(&stage)?;
         let mut b = Browser::launch(

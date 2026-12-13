@@ -73,9 +73,9 @@ To change the budget, stop the worker with `gflow-rs stop`, then start the clien
 
 ## Browser and files
 
-Windowed Chrome runs on a private Xvfb display by default. Set `GFLOW_RS_BROWSER=headless` to opt into native headless Chrome. There is no automatic browser switch. Chrome sync and extensions are disabled. The project UUID can appear in the browser's process arguments.
+macOS and Windows default to headless operation. Linux defaults to a private Xvfb display. Set `GFLOW_RS_BROWSER=headless` to opt into native headless Chrome. There is no automatic browser switch. Chrome sync and extensions are disabled. The project UUID can appear in the browser's process arguments.
 
-A private Rust worker serializes jobs. Chrome closes after each response and before the next browser job. The worker exits after 90 idle seconds. Login state and localStorage persist in `~/.local/share/gflow-rs/profile`. Keep that directory private. Results, status reports and any local attachment copies live under `~/.local/share/gflow-rs/ID/`.
+A private Rust worker serializes jobs. Chrome closes after each response and before the next browser job. The Linux worker exits after 90 idle seconds. On macOS and Windows each worker exits after one request. Login state and localStorage persist in `~/.local/share/gflow-rs/profile`. The home directory comes from HOME or, when absent, USERPROFILE. Keep that directory private. Results, status reports and any local attachment copies live under `~/.local/share/gflow-rs/ID/`.
 
 ## When a job stops
 

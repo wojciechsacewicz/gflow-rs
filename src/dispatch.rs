@@ -43,7 +43,7 @@ pub fn row(mode: &str, input: Value, batch_id: Uuid) -> Result<Value> {
 
 fn route_owned(args: &[&str], mut input: Value, owner: Option<Uuid>) -> Result<Value> {
     match args {
-        ["batch", ..] | ["__batch", _] => return batch::run(args, input),
+        ["batch", ..] => return batch::run(args, input),
         ["design", action] => return design::run(action, input),
         ["upscale", "plan"] => return export::plan(&input),
         ["clip", action, "plan"] => return clips::plan(action, &input),
@@ -252,21 +252,15 @@ pub fn execute(
 }
 
 fn doctor() -> Result<Value> {
-    use std::os::unix::fs::PermissionsExt;
+    use crate::platform::available;
     let mode = Mode::configured()?;
     let root = home()?;
     let profile = root.join("profile");
-    let available = |name: &str| {
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|d| {
-            d.join(name)
-                .metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
-    };
-    let display = mode == Mode::Headless
+    let display = !cfg!(target_os = "linux")
+        || mode == Mode::Headless
         || (available("Xvfb") && available("xauth") && available("/usr/bin/xvfb-run"));
-    let private = root.metadata()?.permissions().mode() & 0o077 == 0;
-    let chrome = available("/opt/google/chrome/chrome");
+    let private = crate::platform::private(&root)?;
+    let chrome = platform::browser().is_some();
     Ok(
         json!({"version":env!("CARGO_PKG_VERSION"),"browser_mode":mode,
         "chrome":chrome,"display":display,"profile_present":profile.is_dir(),

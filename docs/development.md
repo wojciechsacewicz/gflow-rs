@@ -1,6 +1,6 @@
 # Development
 
-Use Linux with a recent stable Rust toolchain, rustfmt, Clippy, Node for JavaScript syntax checks, and FFmpeg with PNG, JPEG and WebP support for test images. The executable embeds the browser scripts. It doesn't need Node or Python at runtime.
+Use stable Rust with rustfmt and Clippy, Node for JavaScript syntax checks, and FFmpeg with ffprobe and H.264 support. On Windows run `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` from PowerShell. The executable embeds the browser scripts. It doesn't need Node or Python at runtime.
 
 ## Everyday checks
 
@@ -14,7 +14,7 @@ These checks don't require Google credentials. Leave `GFLOW_RS_VIDEO_BUDGET` uns
 
 ## Isolated Chrome checks
 
-Run the following inside a network namespace with only loopback up, a temporary HOME, Chrome, Xvfb and xauth. The tests refuse to run if they see another interface.
+On Linux use a network namespace with only loopback up, a temporary HOME, Chrome, Xvfb and xauth. On macOS and Windows the same command runs headless with disposable profiles against local fixtures. These desktop tests do not provide OS-level network isolation.
 
 ```sh
 cargo test --locked --offline --bin gflow-rs -- --ignored --test-threads=1
@@ -44,4 +44,4 @@ The separate `actual_pause_blocks_submission` test needs a copy of an existing p
 
 ## Package a release
 
-From a clean Linux checkout, run `./scripts/check --full` and `./scripts/package`. The packaging script remaps local build paths, checks tracked files and the executable for common credential and path patterns, and normalizes archive ownership. It compares the archived executable to the build and verifies SHA-256 checksums. Distribute the resulting archives. A regular Cargo build can include local paths. Find the artifacts under `target/packages/VERSION/`. Publish from the verified commit only after CI passes. Keep any unverified signed-in paths explicit in the release notes.
+Use `node scripts/package-native.mjs` to build an archive for the current host. From a clean Linux checkout, run `./scripts/check --full` and `./scripts/package`. The packaging script remaps local build paths, checks tracked files and the executable for common credential and path patterns, and normalizes archive ownership. It compares the archived executable to the build and verifies SHA-256 checksums. Distribute the resulting archives. A regular Cargo build can include local paths. Find the artifacts under `target/packages/VERSION/`. Publish from the verified commit only after CI passes. Keep any unverified signed-in paths explicit in the release notes.

@@ -18,6 +18,8 @@ Give your agent a prompt. Get images from Nano Banana 3 or videos from Omni 1.2 
 
 ## Setup
 
+[Download for macOS, Windows or Linux](https://github.com/wojciechsacewicz/gflow-rs/releases/latest). The CLI and MCP server share one binary.
+
 Send this repo to your agent and ask it to [set it up](docs/setup.md) :)
 
 Already have the CLI? Add the [agent skill](.agents/skills/gflow-rs/SKILL.md).

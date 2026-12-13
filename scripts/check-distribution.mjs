@@ -17,8 +17,9 @@ const roots = [process.cwd(), process.env.HOME, process.env.CARGO_HOME]
   .map(root => root + '/')
 
 for (const path of files) {
-  const data = lstatSync(path).isSymbolicLink() ? readlinkSync(path) : readFileSync(path, 'latin1')
-  if (patterns.some(pattern => pattern.test(data)) || roots.some(root => data.includes(root))) {
+  const raw = lstatSync(path).isSymbolicLink() ? Buffer.from(readlinkSync(path)) : readFileSync(path)
+  const data = raw.toString('latin1') + '\n' + raw.toString('utf16le') + '\n' + raw.subarray(1).toString('utf16le')
+  if (patterns.some(pattern => pattern.test(data)) || roots.some(root => data.includes(root) || data.includes(root.replaceAll('\\', '/')) || data.includes(root.replaceAll('/', '\\')))) {
     console.error(`Check for private paths or credentials in ${path}`)
     process.exitCode = 1
   }

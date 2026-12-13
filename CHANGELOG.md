@@ -1,3 +1,10 @@
+# 0.5.3
+
+- Run the same CLI and stdio MCP server on macOS, Windows and Linux. Desktop workers exit after each request.
+- Discover local Chromium browsers or set an absolute executable path with `GFLOW_RS_CHROME`. Desktop jobs default to headless operation.
+- Use native pipes for browser communication and background batches. Keep the dedicated profile and the existing Linux data layout.
+- Build and verify native release archives for each platform.
+
 # 0.5.2
 
 - Select the media menu even when collections and tools have their own add buttons. Match upload replies to the project and check the unique upload name when metadata lacks an ID.

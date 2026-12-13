@@ -13,6 +13,11 @@ mod job;
 mod mcp;
 use job::{Job, parse};
 mod media;
+mod platform;
+#[cfg(target_os = "linux")]
+mod worker;
+#[cfg(not(target_os = "linux"))]
+#[path = "worker_desktop.rs"]
 mod worker;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -20,7 +25,6 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::{self, Read},
-    os::unix::fs::DirBuilderExt,
     path::PathBuf,
 };
 use uuid::Uuid;
@@ -67,12 +71,15 @@ fn caps(mode: browser::Mode) -> Value {
     })
 }
 fn home() -> Result<PathBuf> {
-    let root = PathBuf::from(std::env::var_os("HOME").context("HOME missing")?)
-        .join(".local/share/gflow-rs");
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&root)?;
+    let root = PathBuf::from(
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .context("home directory missing")?,
+    )
+    .join(".local/share/gflow-rs");
+    crate::platform::directory().recursive(true).create(&root)?;
+    #[cfg(windows)]
+    platform::protect(&root)?;
     Ok(root)
 }
 fn run(args: &[&str], input: Value) -> Result<Value> {
@@ -140,6 +147,12 @@ fn main() {
     let args: Vec<_> = argv.iter().map(String::as_str).collect();
     if args == ["__worker"] {
         if worker::serve().is_err() {
+            std::process::exit(1)
+        }
+        return;
+    }
+    if let ["__batch", id] = args.as_slice() {
+        if batch::background(id).is_err() {
             std::process::exit(1)
         }
         return;

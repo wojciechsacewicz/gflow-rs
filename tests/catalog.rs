@@ -165,6 +165,7 @@ fn imported_ids_never_read_an_unrelated_job_directory() {
     assert_eq!(stopped["code"], "generation_paused");
     let imported = root.join("downloads").join(project.to_string());
     fs::create_dir_all(&imported).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&dir, imported.join(id.to_string())).unwrap();
     invoke(&home, "download", &request, false);
     assert!(!home.join("copy.png").exists());

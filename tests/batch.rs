@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use std::{fs, path::PathBuf};
@@ -13,6 +14,7 @@ impl Sandbox {
         fs::create_dir(&home).unwrap();
         let test = Self(home);
         fs::create_dir_all(test.root()).unwrap();
+        #[cfg(unix)]
         fs::set_permissions(test.root(), fs::Permissions::from_mode(0o700)).unwrap();
         fs::create_dir(test.root().join("daemon.lock")).unwrap();
         test

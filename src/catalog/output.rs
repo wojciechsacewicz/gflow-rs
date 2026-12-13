@@ -76,10 +76,9 @@ pub fn publish(source: &Path, out: &Path, media_id: Uuid, ext: &str) -> Result<P
         );
     }
     let temp = dest.with_file_name(format!(".{}.part", Uuid::new_v4()));
-    let mut file = fs::File::options()
+    let mut file = crate::platform::file()
         .create_new(true)
         .write(true)
-        .mode(0o600)
         .open(&temp)?;
     let saved = (|| -> Result<()> {
         io::copy(&mut fs::File::open(source)?, &mut file)?;

@@ -2,8 +2,6 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
-use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::{net::UnixStream, process::CommandExt};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -108,7 +106,7 @@ impl Manifest {
         Ok(())
     }
 
-    fn execute(mut self, notify: &mut Option<UnixStream>) -> Result<Value> {
+    fn execute(mut self, notify: &mut Option<io::Stdout>) -> Result<Value> {
         let store = Store::open(self.queue.id, true)?;
         let _runner = store.runner()?;
         let root = home()?;
@@ -193,26 +191,29 @@ impl Manifest {
 fn start(input: Value) -> Result<Value> {
     let id: Uuid = serde_json::from_value(input["id"].clone())
         .map_err(|_| anyhow::anyhow!("batch requires an ID"))?;
-    let (mut client, child_channel) = UnixStream::pair()?;
-    client.set_read_timeout(Some(Duration::from_secs(30)))?;
-    client.set_write_timeout(Some(Duration::from_secs(30)))?;
-    let mut child = Command::new(std::env::current_exe()?)
+    let mut cmd = Command::new(std::env::current_exe()?);
+    platform::background(&mut cmd);
+    let mut child = cmd
         .arg("__batch")
         .arg(id.to_string())
-        .stdin(OwnedFd::from(child_channel))
-        .stdout(Stdio::null())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .process_group(0)
         .spawn()?;
+    let mut input_pipe = child.stdin.take().context("missing batch input")?;
+    let output = child.stdout.take().context("missing batch output")?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
+        let mut line = String::new();
+        let reply = BufReader::new(output).read_line(&mut line).map(|_| line);
+        let _ = tx.send(reply);
         let _ = child.wait();
     });
-    client.write_all(&serde_json::to_vec(&input)?)?;
-    client.shutdown(std::net::Shutdown::Write)?;
-    let mut ack = String::new();
-    BufReader::new(client)
-        .read_line(&mut ack)
-        .context("batch launch uncertain, check batch status")?;
+    input_pipe.write_all(&serde_json::to_vec(&input)?)?;
+    drop(input_pipe);
+    let ack = rx
+        .recv_timeout(Duration::from_secs(30))
+        .context("batch launch uncertain, check batch status")??;
     let reply: Value =
         serde_json::from_str(&ack).context("batch launch uncertain, check batch status")?;
     if reply["detail"].is_string() {
@@ -221,19 +222,18 @@ fn start(input: Value) -> Result<Value> {
     Ok(reply)
 }
 
-fn acknowledge(mut channel: UnixStream, reply: Value) -> Result<()> {
+fn acknowledge(mut channel: io::Stdout, reply: Value) -> Result<()> {
     let mut buffer = serde_json::to_vec(&reply)?;
     buffer.push(b'\n');
     channel.write_all(&buffer)?;
+    channel.flush()?;
     Ok(())
 }
 
-fn background(id: &str) -> Result<Value> {
-    let socket = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
-    socket.peer_addr().context("missing batch handoff socket")?;
-    let mut channel = Some(socket);
+pub fn background(id: &str) -> Result<Value> {
+    let mut channel = Some(io::stdout());
     let result = (|| {
-        let input = serde_json::from_reader(BufReader::new(channel.as_ref().unwrap()))?;
+        let input = serde_json::from_reader(io::stdin().lock().take((8 << 20) + 1))?;
         let manifest = Manifest::parse(input)?;
         ensure!(manifest.queue.id.to_string() == id, "batch ID mismatch");
         manifest.execute(&mut channel)
@@ -280,7 +280,6 @@ pub fn run(args: &[&str], input: Value) -> Result<Value> {
         }
         ["batch", "run"] => Manifest::parse(input)?.execute(&mut None),
         ["batch", "start"] => start(input),
-        ["__batch", id] => background(id),
         ["batch", "status", id] => Store::open(Uuid::parse_str(id)?, false)?.status(),
         ["batch", "cancel", id] => Store::open(Uuid::parse_str(id)?, false)?.cancel(),
         _ => bail!("expected batch plan, run, start, status ID or cancel ID"),

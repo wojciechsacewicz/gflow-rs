@@ -246,7 +246,7 @@ fn create_project(b: &mut Browser, create: Create) -> Result<Value> {
     let root = home()?;
     let dir = root.join(id.to_string());
     fs::create_dir(&dir).context("could not reserve project id")?;
-    fs::File::open(root)?.sync_all()?;
+    crate::platform::sync_dir(root)?;
     Creation::Uncertain.record(&dir, id)?;
     ensure!(!paused()?, "{PAUSED}");
     b.begin_capture();

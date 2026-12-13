@@ -258,9 +258,14 @@ fn browser_mode_is_explicit_and_validated_offline() {
             assert_eq!(data["retry"], false);
         } else {
             assert!(out.status.success());
-            assert_eq!(data["browser_mode"], mode.unwrap_or("headed"));
+            let default = if cfg!(target_os = "linux") {
+                "headed"
+            } else {
+                "headless"
+            };
+            assert_eq!(data["browser_mode"], mode.unwrap_or(default));
             assert_eq!(data["browser_reuse"], false);
-            assert_eq!(data["headless"], mode == Some("headless"));
+            assert_eq!(data["headless"], mode.unwrap_or(default) == "headless");
         }
     }
 }

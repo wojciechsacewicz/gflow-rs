@@ -1,7 +1,14 @@
 use super::*;
+#[cfg(unix)]
+use std::os::unix::{io::AsRawFd, net::UnixStream, process::CommandExt};
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::Transport;
+#[cfg(unix)]
+type Transport = BufReader<UnixStream>;
 use std::{
     io::{BufRead, BufReader, Write},
-    os::unix::{io::AsRawFd, net::UnixStream, process::CommandExt},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
@@ -16,28 +23,40 @@ pub enum Mode {
 impl Mode {
     pub fn configured() -> Result<Self> {
         match std::env::var("GFLOW_RS_BROWSER").as_deref() {
-            Ok("headed") | Err(std::env::VarError::NotPresent) => Ok(Self::Headed),
+            Ok("headed") => Ok(Self::Headed),
+            Err(std::env::VarError::NotPresent) => Ok(if cfg!(target_os = "linux") {
+                Self::Headed
+            } else {
+                Self::Headless
+            }),
             Ok("headless") => Ok(Self::Headless),
             _ => bail!("GFLOW_RS_BROWSER must be headed or headless"),
         }
     }
 }
 
-fn chrome(dir: &std::path::Path, private_display: bool) -> Command {
-    const CHROME: &str = "/opt/google/chrome/chrome";
-    let mut cmd = if private_display {
+fn chrome(dir: &std::path::Path, private_display: bool) -> Result<Command> {
+    let binary = platform::browser()
+        .context("Chrome not found, set GFLOW_RS_CHROME to an absolute executable path")?;
+    let mut cmd = if cfg!(target_os = "linux") && private_display {
         let mut wrapper = Command::new("/usr/bin/xvfb-run");
-        wrapper.args([
-            "-a",
-            "-s",
-            "-screen 0 1440x1080x24 -nolisten tcp",
-            CHROME,
-            "--ozone-platform=x11",
-        ]);
+        wrapper
+            .args(["-a", "-s", "-screen 0 1440x1080x24 -nolisten tcp"])
+            .arg(&binary)
+            .arg("--ozone-platform=x11");
         wrapper
     } else {
-        Command::new(CHROME)
+        Command::new(binary)
     };
+    #[cfg(test)]
+    if dir.starts_with(std::env::temp_dir()) {
+        cmd.args([
+            "--disable-background-networking",
+            "--use-mock-keychain",
+            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+            "--disable-component-update",
+        ]);
+    }
     cmd.args([
         "--no-first-run",
         "--no-default-browser-check",
@@ -47,7 +66,7 @@ fn chrome(dir: &std::path::Path, private_display: bool) -> Command {
     .arg(format!("--user-data-dir={}", dir.display()))
     .stdout(Stdio::null())
     .stderr(Stdio::null());
-    cmd
+    Ok(cmd)
 }
 
 pub struct Reply {
@@ -99,6 +118,7 @@ fn remaining(deadline: Instant) -> Result<Duration> {
     Ok(time)
 }
 
+#[cfg(unix)]
 fn transport_error(error: io::Error) -> io::Error {
     match error.kind() {
         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
@@ -122,7 +142,7 @@ pub struct Browser {
     pub project: Option<Uuid>,
     pub mode: Mode,
     process: Child,
-    socket: BufReader<UnixStream>,
+    socket: Transport,
     session: Value,
     seq: u64,
     image: Option<ImageRequest>,
@@ -134,11 +154,10 @@ pub struct Browser {
 }
 impl Drop for Browser {
     fn drop(&mut self) {
-        let _ = self.socket.get_mut().set_nonblocking(true);
-        let _ = self
-            .socket
-            .get_mut()
-            .write_all(b"{\"id\":0,\"method\":\"Browser.close\"}\0");
+        let _ = self.send(
+            &json!({"id":0,"method":"Browser.close"}),
+            Instant::now() + Duration::from_millis(100),
+        );
         for _ in 0..50 {
             if matches!(self.process.try_wait(), Ok(Some(_))) {
                 return;
@@ -146,6 +165,9 @@ impl Drop for Browser {
             std::thread::sleep(Duration::from_millis(40));
         }
         // The private process group also owns Xvfb when the wrapper is stuck.
+        #[cfg(windows)]
+        let _ = self.process.kill();
+        #[cfg(unix)]
         unsafe {
             libc::killpg(self.process.id() as i32, libc::SIGKILL);
         }
@@ -160,9 +182,7 @@ impl Browser {
         lock: fs::File,
         destination: &str,
     ) -> Result<Self> {
-        let (local, remote) = UnixStream::pair()?;
-        let fd = remote.as_raw_fd();
-        let mut cmd = chrome(&dir, mode == Mode::Headed);
+        let mut cmd = chrome(&dir, mode == Mode::Headed)?;
         if mode == Mode::Headless {
             cmd.arg("--headless").arg(destination);
         } else if destination == "about:blank" {
@@ -170,23 +190,31 @@ impl Browser {
         } else {
             cmd.arg(format!("--app={destination}"));
         }
-        cmd.process_group(0)
-            .args(["--remote-debugging-pipe", "--window-size=1440,1080"])
+        cmd.args(["--remote-debugging-pipe", "--window-size=1440,1080"])
             .stdin(Stdio::null());
-        // Chrome reads DevTools messages from fd 3 and writes replies to fd 4.
-        unsafe {
-            cmd.pre_exec(move || {
-                if libc::dup2(fd, 3) < 0 || libc::dup2(fd, 4) < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let process = cmd.spawn().context(match mode {
-            Mode::Headed => "headed Chrome launch failed, check xvfb-run, Xvfb, xauth and Chrome",
-            Mode::Headless => "headless Chrome launch failed",
-        })?;
-        drop(remote);
+        #[cfg(unix)]
+        let (process, socket) = {
+            let (local, remote) = UnixStream::pair()?;
+            let fd = remote.as_raw_fd();
+            cmd.process_group(0);
+            // Chrome reads DevTools messages from fd 3 and writes replies to fd 4.
+            unsafe {
+                cmd.pre_exec(move || {
+                    for dest in [3, 4] {
+                        if libc::dup2(fd, dest) < 0 || libc::fcntl(dest, libc::F_SETFD, 0) < 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                    }
+                    Ok(())
+                });
+            }
+            (
+                cmd.spawn().context("browser launch failed")?,
+                BufReader::new(local),
+            )
+        };
+        #[cfg(windows)]
+        let (process, socket) = Transport::spawn(cmd)?;
         let mut b = Self {
             #[cfg(test)]
             fixture: None,
@@ -194,7 +222,7 @@ impl Browser {
             project,
             mode,
             process,
-            socket: BufReader::new(local),
+            socket,
             session: Value::Null,
             seq: 0,
             image: None,
@@ -205,7 +233,7 @@ impl Browser {
             _lock: lock,
         };
         let targets = b.call("Target.getTargets", json!({})).context(match mode {
-            Mode::Headed => "cannot start headed Chrome, check Xvfb and xauth",
+            Mode::Headed => "cannot start headed browser, check display",
             Mode::Headless => "cannot start headless Chrome",
         })?;
         let mut pages = targets["targetInfos"]
@@ -289,15 +317,22 @@ impl Browser {
     fn send(&mut self, request: &Value, deadline: Instant) -> Result<()> {
         let mut bytes = serde_json::to_vec(request)?;
         bytes.push(0);
-        let socket = self.socket.get_mut();
-        let mut rest = bytes.as_slice();
-        while !rest.is_empty() {
-            socket.set_write_timeout(Some(remaining(deadline)?))?;
-            let n = socket.write(rest).map_err(transport_error)?;
-            ensure!(n > 0, "browser disconnected");
-            rest = &rest[n..];
+        #[cfg(windows)]
+        {
+            self.socket.write(bytes, deadline)
         }
-        Ok(())
+        #[cfg(unix)]
+        {
+            let socket = self.socket.get_mut();
+            let mut rest = bytes.as_slice();
+            while !rest.is_empty() {
+                socket.set_write_timeout(Some(remaining(deadline)?))?;
+                let n = socket.write(rest).map_err(transport_error)?;
+                ensure!(n > 0, "browser disconnected");
+                rest = &rest[n..];
+            }
+            Ok(())
+        }
     }
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         self.call_until(method, params, Instant::now() + Duration::from_secs(60))
@@ -345,23 +380,29 @@ impl Browser {
         }
     }
     fn receive(&mut self, deadline: Instant) -> Result<Value> {
-        let mut bytes = Vec::new();
-        loop {
-            let time = remaining(deadline)?;
-            if self.socket.buffer().is_empty() {
-                self.socket.get_ref().set_read_timeout(Some(time))?;
+        #[cfg(windows)]
+        let bytes = self.socket.read(deadline)?;
+        #[cfg(unix)]
+        let bytes = {
+            let mut bytes = Vec::new();
+            loop {
+                let time = remaining(deadline)?;
+                if self.socket.buffer().is_empty() {
+                    self.socket.get_ref().set_read_timeout(Some(time))?;
+                }
+                let buf = self.socket.fill_buf().map_err(transport_error)?;
+                ensure!(!buf.is_empty(), "browser disconnected");
+                let end = buf.iter().position(|&b| b == 0);
+                let len = end.unwrap_or(buf.len());
+                ensure!(bytes.len() + len < 32 << 20, "browser message too large");
+                bytes.extend_from_slice(&buf[..len]);
+                self.socket.consume(len + usize::from(end.is_some()));
+                if end.is_some() {
+                    break;
+                }
             }
-            let buf = self.socket.fill_buf().map_err(transport_error)?;
-            ensure!(!buf.is_empty(), "browser disconnected");
-            let end = buf.iter().position(|&b| b == 0);
-            let len = end.unwrap_or(buf.len());
-            ensure!(bytes.len() + len < 32 << 20, "browser message too large");
-            bytes.extend_from_slice(&buf[..len]);
-            self.socket.consume(len + usize::from(end.is_some()));
-            if end.is_some() {
-                break;
-            }
-        }
+            bytes
+        };
         let msg: Value = serde_json::from_slice(&bytes)?;
         if msg["id"] == -1 {
             ensure!(
@@ -492,6 +533,11 @@ impl Browser {
     fn await_event(&mut self, timeout: Duration, ready: impl Fn(&Self) -> bool) -> Result<()> {
         let start = std::time::Instant::now();
         while !ready(self) && start.elapsed() < timeout {
+            #[cfg(windows)]
+            if !self.socket.ready(timeout.saturating_sub(start.elapsed()))? {
+                break;
+            }
+            #[cfg(unix)]
             if self.socket.buffer().is_empty() {
                 let mut fd = libc::pollfd {
                     fd: self.socket.get_ref().as_raw_fd(),
@@ -547,7 +593,7 @@ impl Browser {
 
 fn profile() -> Result<(PathBuf, fs::File)> {
     let root = home()?;
-    let lock = fs::File::options()
+    let lock = crate::platform::file()
         .create(true)
         .truncate(false)
         .write(true)
@@ -564,11 +610,14 @@ fn profile() -> Result<(PathBuf, fs::File)> {
 pub fn login() -> Result<Value> {
     use std::io::IsTerminal;
     ensure!(
-        io::stdin().is_terminal() && std::env::var_os("DISPLAY").is_some(),
+        io::stdin().is_terminal()
+            && (!cfg!(target_os = "linux")
+                || std::env::var_os("DISPLAY").is_some()
+                || std::env::var_os("WAYLAND_DISPLAY").is_some()),
         "owner login requires a terminal and a private display"
     );
     let (dir, _lock) = profile()?;
-    let status = chrome(&dir, false)
+    let status = chrome(&dir, false)?
         .arg("https://flow.google.com/")
         .status()?;
     ensure!(status.success(), "browser exited unsuccessfully");
