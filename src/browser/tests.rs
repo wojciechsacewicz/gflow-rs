@@ -128,6 +128,7 @@ impl Fixture {
         html: &str,
         received: &std::sync::atomic::AtomicUsize,
     ) -> io::Result<()> {
+        client.set_nonblocking(false)?;
         client.set_read_timeout(Some(Duration::from_secs(2)))?;
         let mut reader = BufReader::new(&client);
         let mut header = String::new();
