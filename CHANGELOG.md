@@ -1,4 +1,4 @@
-# Unreleased
+# 0.5.1
 
 - Fixed false draft mismatches when Chrome represents line breaks as paragraphs or empty blocks. A changed prompt or attachment still stops submission.
 - Fixed premature browser timeouts when a response arrived in fragments across two polling intervals.
