@@ -4,7 +4,7 @@ The CLI reads one JSON object from standard input. It writes one JSON result to 
 
 | Command | What it does |
 | --- | --- |
-| `capabilities` | Read the local version, accepted inputs, browser mode and pause flag. |
+| `capabilities` | Read the local version, accepted inputs and browser mode. |
 | `plan image` or `plan video` | Validate input locally. The model name can be absent from Flow. |
 | `projects` | Open Flow and read visible project IDs. |
 | `models image PROJECT` or `models video PROJECT` | Open the project's model menu. |
@@ -63,7 +63,7 @@ For clients that use an `mcpServers` configuration, add this entry. The client m
 }
 ```
 
-Use `tools/list` for all 20 tools. Single-word commands keep their names. Pass `mode` to `models`, `options`, `plan` and `check`. Use `project_create` for project creation, `doctor` with `live: true` for online access (add `project` to inspect controls), and `action` for `upscale`, `design`, `batch` and `clip`. The latter also requires `phase`. Use `batch` with `action: "start"` to keep the connection available for cancellation. Login, worker shutdown and clearing a pause stay in the CLI. Only connect trusted agents. A client with access can submit jobs and upload readable local images.
+Use `tools/list` for all 20 tools. Single-word commands keep their names. Pass `mode` to `models`, `options`, `plan` and `check`. Use `project_create` for project creation, `doctor` with `live: true` for online access (add `project` to inspect controls), and `action` for `upscale`, `design`, `batch` and `clip`. The latter also requires `phase`. Use `batch` with `action: "start"` to keep the connection available for cancellation. Login and worker shutdown stay in the CLI. Only connect trusted agents. A client with access can submit jobs and upload readable local images.
 
 ## Credit limits
 
@@ -79,7 +79,7 @@ A private Rust worker serializes jobs. Chrome closes after each response and bef
 
 ## When a job stops
 
-- **Generation paused.** A security challenge or unusual activity response stops submissions across CLI and MCP. Stop automated attempts. The account owner can review the warning, check normal access in Flow, then run `gflow-rs resume` interactively. This clears only the local flag and sends nothing.
+- **Flow security warning.** The current operation stops with `flow_security_warning` and `retry: false`. Check the job status and any challenge in Flow. There is no local lock to clear. Never resubmit an uncertain job.
 - **Unknown result.** Read `gflow-rs status ID` and inspect Flow. Treat `submission_uncertain`, partial results and interrupted downloads as potentially billed. Use [recover](media.md) when the job has recorded its media IDs. Never repeat a prompt to retrieve a file.
 - **Refused.** A matching submit response reported unusual activity. This alone doesn't establish billing or an account ban.
 - **Slow job.** Diagnostic times are cumulative from worker handling. They exclude queueing and CLI startup. A pre-click timestamp alone doesn't prove Google received a request. Response details identify the operation and status when the client can match them.

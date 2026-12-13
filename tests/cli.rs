@@ -225,25 +225,6 @@ fn sequential_processes_use_the_same_profile_and_stop() {
 }
 
 #[test]
-#[ignore = "requires a real local Flow refusal"]
-fn actual_pause_blocks_submission() {
-    let info = run(&["capabilities"], Value::Null, true);
-    assert_eq!(info["generation_paused"], true);
-    let id = std::env::var("GFLOW_RS_REFUSED_JOB").unwrap();
-    assert!(
-        run(&["status", &id], Value::Null, true)["detail"]
-            .as_str()
-            .unwrap()
-            .contains("PUBLIC_ERROR_UNUSUAL_ACTIVITY")
-    );
-    let job = json!({"id":id,"project":std::env::var("GFLOW_RS_TEST_PROJECT").unwrap(),"prompt":"PRIVATE_PROMPT"});
-    let err = run(&["image"], job, false);
-    assert_eq!(err["code"], "generation_paused");
-    assert_eq!(err["retry"], false);
-    run(&["resume"], Value::Null, false);
-}
-
-#[test]
 fn browser_mode_is_explicit_and_validated_offline() {
     for mode in [None, Some("headless"), Some("headed"), Some("typo")] {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_gflow-rs"));
@@ -271,7 +252,7 @@ fn browser_mode_is_explicit_and_validated_offline() {
 }
 
 #[test]
-fn cli_and_mcp_report_pause_and_diagnostics_without_opening_a_worker() {
+fn legacy_pause_does_not_mask_job_status_or_duplicate_protection() {
     let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let root = home.join(".local/share/gflow-rs");
     let id = uuid::Uuid::new_v4().to_string();
@@ -299,7 +280,7 @@ fn cli_and_mcp_report_pause_and_diagnostics_without_opening_a_worker() {
             ("status", json!({"id":id})),
             (
                 "image",
-                json!({"id":uuid::Uuid::new_v4(),"project":uuid::Uuid::new_v4(),"prompt":"PRIVATE_PROMPT"}),
+                json!({"id":id,"project":uuid::Uuid::new_v4(),"prompt":"PRIVATE_PROMPT"}),
             ),
         ] {
             writeln!(input,"{}",json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}})).unwrap();
@@ -314,9 +295,20 @@ fn cli_and_mcp_report_pause_and_diagnostics_without_opening_a_worker() {
             })
             .collect();
         assert_eq!(results[0]["browser_mode"], mode);
-        assert_eq!(results[0]["generation_paused"], true);
+        assert!(results[0].get("generation_paused").is_none());
+        assert!(
+            !results[0]["commands"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("resume"))
+        );
         assert_eq!(results[1], state);
-        assert_eq!(results[2]["code"], "generation_paused");
+        assert!(
+            results[2]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("duplicate job id")
+        );
         assert_eq!(results[2]["retry"], false);
         assert!(!output.contains("PRIVATE_PROMPT"));
         assert!(!root.join("queue").exists());

@@ -90,13 +90,13 @@ pub fn inspect(
             "refused":refused,"reason":if security{UNUSUAL}else{"rpc_error"}});
         if security {
             *diag = info;
-            bail!("Flow security warning ({UNUSUAL}), owner review required");
+            bail!("Flow security warning ({UNUSUAL}), check Flow before trying again");
         }
         failure = Some(info);
     }
     if http == 403 || ((frames.is_empty() || malformed) && text.contains(UNUSUAL)) {
         *diag = json!({"operation":"unknown","http_status":http,"refused":false,"reason":if http==403{"http_forbidden"}else{"unparsed_security_warning"}});
-        bail!("security challenge, owner review required")
+        bail!("security challenge, check Flow before trying again")
     }
     if let Some(info) = failure {
         *diag = info;
@@ -223,7 +223,7 @@ mod tests {
             let worker = response(Err(report.into()));
             let output = response(Err(JobReport(worker.clone()).into()));
             assert_eq!(output, worker);
-            assert_eq!(output["code"], "generation_paused");
+            assert_eq!(output["code"], "flow_security_warning");
             assert_eq!(output["state"], expected);
             assert_eq!(output["retry"], false);
         }

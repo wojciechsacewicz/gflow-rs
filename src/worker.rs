@@ -143,12 +143,6 @@ pub fn serve() -> Result<()> {
         }
         let mut session = None;
         let result = handle(msg, &mut session);
-        if let Err(e) = &result {
-            let report = format!("{e:#}");
-            if security_stop(&report) {
-                pause("Flow security refusal")?;
-            }
-        }
         drop(session);
         let _ = writeln!(client, "{}", response(result));
         drop(client);

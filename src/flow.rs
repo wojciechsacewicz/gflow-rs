@@ -48,7 +48,6 @@ struct Reservation {
 
 impl Reservation {
     fn new(job: &Job, mode: browser::Mode, credits: u64) -> Result<Self> {
-        ensure!(!paused()?, "{PAUSED}");
         ensure!(credits <= u64::from(job.max_credits), "credit_guard");
         let id = job.id.context("submission requires a unique id UUID")?;
         let dir = home()?.join(id.to_string());
@@ -76,7 +75,7 @@ impl Reservation {
     }
     fn submit(&mut self, b: &mut Browser, plan: &Value, bound: &Value, diag: &Value) -> Result<()> {
         ensure!(matches!(self.stage, Stage::Preparing), "already submitted");
-        ensure!(!paused()?, "{PAUSED}");
+
         batch::before_submit(self.id, self.batch_id)?;
         self.stage = Stage::SubmissionUncertain;
         let mut report = self.report();

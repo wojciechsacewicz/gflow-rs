@@ -49,19 +49,24 @@ fn existing_project_assets_count_toward_the_same_limits() {
 }
 
 #[test]
-fn paused_owner_upload_never_starts_a_browser() {
+fn duplicate_upload_never_starts_a_browser() {
     let home = std::env::temp_dir().join(Uuid::new_v4().to_string());
     let root = home.join(".local/share/gflow-rs");
     std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("paused"), "owner review").unwrap();
     let path = home.join("private.png");
     image::RgbImage::new(32, 32).save(&path).unwrap();
     let id = Uuid::new_v4();
+    std::fs::create_dir(root.join(id.to_string())).unwrap();
     let req = json!({"project":Uuid::new_v4(),"id":id,"path":path});
     let result = cli(&home, &["upload"], req, false);
-    assert_eq!(result["code"], "generation_paused");
+    assert!(
+        result["detail"]
+            .as_str()
+            .unwrap()
+            .contains("duplicate job id")
+    );
     assert_eq!(result["retry"], false);
     assert!(!root.join("worker.sock").exists());
-    assert!(!root.join(id.to_string()).exists());
+    assert!(!root.join("queue").exists());
     std::fs::remove_dir_all(home).unwrap();
 }

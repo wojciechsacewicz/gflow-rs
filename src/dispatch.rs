@@ -96,10 +96,6 @@ enum Operation {
 impl Operation {
     fn prepare(args: &[&str], input: &Value, mode: Mode, owner: Option<Uuid>) -> Result<Self> {
         let project = || field_id(input, "project");
-        let require_active = || -> Result<()> {
-            ensure!(!paused()?, "{PAUSED}");
-            Ok(())
-        };
         Ok(match args {
             ["projects"] => Self::Projects,
             ["models", kind, id] if MODES.contains(kind) => {
@@ -112,9 +108,6 @@ impl Operation {
                 Self::Discover(Some(Uuid::parse_str(id)?))
             }
             ["doctor", "live"] | ["credits"] | ["project", "create"] => {
-                if args == ["project", "create"] {
-                    require_active()?;
-                }
                 discovery::validate(args, input)?;
                 if args == ["project", "create"] {
                     batch::ensure_owner(field_id(input, "id")?, None)?;
@@ -126,19 +119,14 @@ impl Operation {
                 }
             }
             ["upload"] => {
-                require_active()?;
                 assets::validate_upload(input)?;
                 batch::ensure_owner(field_id(input, "id")?, None)?;
                 Self::Upload(project()?)
             }
-            ["download" | "recover"] => {
-                require_active()?;
-                Self::Fetch(project()?)
-            }
+            ["download" | "recover"] => Self::Fetch(project()?),
             ["upscale", action @ ("run" | "options")] => {
                 let submit = *action == "run";
                 if submit {
-                    require_active()?;
                     export::preflight(input)?;
                     batch::ensure_owner(field_id(input, "id")?, None)?;
                 } else {
@@ -152,9 +140,6 @@ impl Operation {
                 verb @ ("run" | "check"),
             ] => {
                 let submit = *verb == "run";
-                if submit {
-                    require_active()?;
-                }
                 clips::plan(action, input)?;
                 if submit {
                     fresh(input)?;
@@ -174,7 +159,6 @@ impl Operation {
                         input.get("id").is_some(),
                         "submission requires a unique id UUID"
                     );
-                    require_active()?;
                     fresh(input)?;
                 }
                 let (mut job, plan) = parse(kind, input.clone(), mode)?;
@@ -261,7 +245,6 @@ fn doctor() -> Result<Value> {
         || (available("Xvfb") && available("xauth") && available("/usr/bin/xvfb-run"));
     let private = crate::platform::private(&root)?;
     let chrome = platform::browser().is_some();
-    let paused = paused()?;
     let busy = profile.join("SingletonLock").is_symlink()
         || platform::file()
             .create(true)
@@ -270,9 +253,7 @@ fn doctor() -> Result<Value> {
             .open(root.join("lock"))?
             .try_lock()
             .is_err();
-    let next = if paused {
-        "owner_review"
-    } else if !private {
+    let next = if !private {
         "check_permissions"
     } else if !chrome {
         "set_browser"
@@ -289,7 +270,7 @@ fn doctor() -> Result<Value> {
         "chrome":chrome,"display":display,"profile_present":profile.is_dir(),
         "profile_busy":busy,"private_home":private,"next":next,
         "curl":available("curl"),"ffprobe":available("ffprobe"),
-        "generation_paused":paused,"session_checked":false,"live_verified":false});
+        "session_checked":false,"live_verified":false});
     if next == "login" {
         result["command"] = json!("gflow-rs login");
     }

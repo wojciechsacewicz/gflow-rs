@@ -66,11 +66,6 @@ pub fn serve() -> Result<()> {
         &mut session,
         request.batch_id,
     );
-    if let Err(err) = &result
-        && security_stop(&format!("{err:#}"))
-    {
-        pause("Flow security refusal")?;
-    }
     writeln!(io::stdout(), "{}", response(result))?;
     Ok(())
 }

@@ -358,7 +358,6 @@ fn fetch(args: &[&str], input: &Value, mut browser: Option<&mut Browser>) -> Res
             checked["path"] = json!(source);
             checked
         } else {
-            ensure!(!paused()?, "{PAUSED}");
             let Some(b) = browser.as_deref_mut() else {
                 return Ok(None);
             };

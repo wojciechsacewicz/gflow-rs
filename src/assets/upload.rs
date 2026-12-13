@@ -68,7 +68,6 @@ impl Image {
     }
 
     pub(super) fn send(self, b: &mut Browser, dir: &Path, project: Uuid) -> Result<Uuid> {
-        ensure!(!paused()?, "{PAUSED}");
         let node = chooser(b, project)?;
         let copy = dir.join(&self.name);
         let mut file = fs::File::create_new(&copy)?;
@@ -143,7 +142,7 @@ fn receive(b: &mut Browser, project: Uuid, name: &str) -> Result<Uuid> {
         while let Some(reply) = b.responses.pop() {
             ensure!(
                 reply.status != 403,
-                "security challenge, owner review required"
+                "security challenge, check Flow before trying again"
             );
             let body = b.call("Network.getResponseBody", json!({"requestId":reply.id}))?;
             let text = body["body"]

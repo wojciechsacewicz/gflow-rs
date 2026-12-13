@@ -121,15 +121,21 @@ fn validate_every_row_and_sum_credit_caps_before_opening_a_worker() {
 }
 
 #[test]
-fn paused_batch_survives_restart_can_be_cancelled_and_rejects_manifest_drift() {
+fn legacy_paused_batch_is_ready_can_be_cancelled_and_rejects_manifest_drift() {
     let test = Sandbox::new();
     fs::write(test.root().join("paused"), "owner required").unwrap();
     let mut batch = manifest();
     let id = batch["id"].as_str().unwrap().to_string();
-    let started = test.call(&["start"], Some(&batch), false);
-    assert_eq!(started["code"], "generation_paused");
+    let blocked = test.call(&["run"], Some(&batch), false);
+    assert_eq!(blocked["state"], "blocked");
+    let checkpoint = test
+        .root()
+        .join("batches")
+        .join(&id)
+        .join("checkpoint.json");
+    fs::write(checkpoint, r#"[0,"paused"]"#).unwrap();
     let status = test.call(&["status", &id], None, true);
-    assert_eq!(status["state"], "paused");
+    assert_eq!(status["state"], "ready");
     assert_eq!(status["completed"], 0);
     assert_eq!(test.mcp("status", json!({"id":id})), status);
     assert_eq!(test.mcp("cancel", json!({"id":id}))["state"], "cancelled");
@@ -148,7 +154,6 @@ fn paused_batch_survives_restart_can_be_cancelled_and_rejects_manifest_drift() {
             .unwrap()
             .contains("manifest")
     );
-    assert!(!test.root().join("queue").exists());
     assert!(test.root().join("paused").exists());
     for path in fs::read_dir(test.root().join("batches").join(id)).unwrap() {
         let text = fs::read_to_string(path.unwrap().path()).unwrap();

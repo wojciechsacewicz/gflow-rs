@@ -38,16 +38,6 @@ const VIDEO: [&str; 2] = ["360p", "720p"];
 fn security_stop(detail: &str) -> bool {
     detail.contains("PUBLIC_ERROR_UNUSUAL_ACTIVITY") || detail.contains("security challenge")
 }
-const PAUSED: &str = "generation paused, owner review required";
-fn paused() -> Result<bool> {
-    home()?.join("paused").try_exists().map_err(Into::into)
-}
-fn pause(reason: &str) -> Result<()> {
-    let mut file = fs::File::create(home()?.join("paused"))?;
-    io::Write::write_all(&mut file, reason.as_bytes())?;
-    file.sync_all()?;
-    Ok(())
-}
 const IMAGE_MODEL: &str = "Nano Banana 3";
 const VIDEO_MODEL: &str = "Omni 1.2 Flash";
 const MODES: [&str; 2] = ["image", "video"];
@@ -63,8 +53,8 @@ fn caps(mode: browser::Mode) -> Value {
         "image":{"model":IMAGE_MODEL,"aspects":ASPECTS,"max_refs":14,"thinking":THINK,"resolution":SIZE},
         "video":{"model":VIDEO_MODEL,"aspects":&ASPECTS[..2],"resolution":VIDEO,
                  "max_credits":budget(),"duration":[3,15],"max_refs":7},
-        "count":[1,2,3,4],"generation_paused":paused().unwrap_or(true),"browser_mode":mode,"browser_reuse":false,"headless":mode==browser::Mode::Headless,"provider":"flow.google.com","live_verified":false,
-        "commands":["capabilities","login","stop","resume","plan image|video","models image|video PROJECT","projects",
+        "count":[1,2,3,4],"browser_mode":mode,"browser_reuse":false,"headless":mode==browser::Mode::Headless,"provider":"flow.google.com","live_verified":false,
+        "commands":["capabilities","login","stop","plan image|video","models image|video PROJECT","projects",
                     "check image|video","image","video","status ID","mcp","options image|video PROJECT","credits","doctor [live [--deep PROJECT]]","project create",
                     "upload","library","download","recover","upscale plan|options|run","clip edit|extend plan|check|run","design svg|layers",
                     "batch plan|run|start","batch status|cancel ID"]
@@ -92,22 +82,6 @@ fn run(args: &[&str], input: Value) -> Result<Value> {
                 .join(Uuid::parse_str(id)?.to_string())
                 .join("status.json"),
         )?)?),
-        ["resume"] => {
-            use std::io::IsTerminal;
-            ensure!(
-                io::stdin().is_terminal() && io::stderr().is_terminal(),
-                "owner terminal required"
-            );
-            ensure!(paused()?, "no active pause");
-            eprintln!(
-                "Confirm you reviewed the warning with Google and Flow works normally. Type RESUME to allow future jobs."
-            );
-            let mut answer = String::new();
-            io::stdin().read_line(&mut answer)?;
-            ensure!(answer.trim() == "RESUME", "pause preserved");
-            fs::remove_file(home()?.join("paused"))?;
-            Ok(json!({"generation_paused":false,"submitted":false}))
-        }
         ["login"] => {
             worker::send(&["stop"], Value::Null, None)?;
             browser::login()
@@ -118,8 +92,8 @@ fn run(args: &[&str], input: Value) -> Result<Value> {
 fn response(r: Result<Value>) -> Value {
     r.unwrap_or_else(|e| {
         let detail = format!("{e:#}");
-        let code = if detail.contains(PAUSED) || security_stop(&detail) {
-            "generation_paused"
+        let code = if security_stop(&detail) {
+            "flow_security_warning"
         } else if detail.contains("owner login required") {
             "login_required"
         } else if detail.contains("credit_guard") {

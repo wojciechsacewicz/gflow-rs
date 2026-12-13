@@ -10,7 +10,7 @@ Use stable Rust with rustfmt and Clippy, Node for JavaScript syntax checks, and 
 ./scripts/check --since origin/main
 ```
 
-These checks don't require Google credentials. Leave `GFLOW_RS_VIDEO_BUDGET` unset for the tests. The default tests exercise real CLI and MCP processes, validation, pause handling, diagnostics, and media checks.
+These checks don't require Google credentials. Leave `GFLOW_RS_VIDEO_BUDGET` unset for the tests. The default tests exercise real CLI and MCP processes, validation, refusal handling, diagnostics, and media checks.
 
 ## Isolated Chrome checks
 
@@ -40,7 +40,7 @@ Keep ignored tests scoped by name. Some open Google in a browser. Use a dedicate
 
 The signed-in tests read the project UUID from `GFLOW_RS_TEST_PROJECT`. Run one with `cargo test --locked --test cli live_project_settings -- --ignored`.
 
-The separate `actual_pause_blocks_submission` test needs a copy of an existing pause and refusal report in a disposable HOME, with `GFLOW_RS_REFUSED_JOB` and `GFLOW_RS_TEST_PROJECT` set. It checks that an attempt stops locally. Never create a live refusal to run a test.
+Use recorded synthetic responses for refusal tests. Never provoke a live refusal.
 
 ## Package a release
 

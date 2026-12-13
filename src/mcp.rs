@@ -25,7 +25,7 @@ const fn tool(
 const TOOLS: &[Tool] = &[
     tool(
         "capabilities",
-        "Read local limits and pause status.",
+        "Read models, limits and supported commands.",
         "",
         "",
     ),

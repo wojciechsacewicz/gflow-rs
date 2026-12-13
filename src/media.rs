@@ -323,7 +323,7 @@ pub fn collect(
         if ui["failed"].as_u64() > before["failed"].as_u64() {
             let msg=b.eval(r#"(()=>{const e=document.querySelector('flow-error-tile,flow-failed-tile');const t=e?.innerText||'';return {warning:/unusual activity|suspicious activity|captcha|verify your/i.test(t),limit:/limit|quota|capacity/i.test(t),policy:/policy|guidelines/i.test(t),signin:/sign in/i.test(t),icons:[...(e?.querySelectorAll('mat-icon')||[])].map(e=>e.textContent).filter(v=>/^[a-z_]{1,32}$/.test(v))}})()"#)?;
             if msg["warning"] == true {
-                bail!("security challenge, owner review required")
+                bail!("security challenge, check Flow before trying again")
             }
             if msg["limit"] == true {
                 bail!("Flow limit reached")

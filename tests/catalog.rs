@@ -30,7 +30,6 @@ fn recover_a_real_cached_image_without_a_browser_or_resubmission() {
     let (project, id, media_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let dir = root.join(id.to_string());
     fs::create_dir_all(&dir).unwrap();
-    fs::write(root.join("paused"), "owner review").unwrap();
     let record = json!({"id":id,"project":project,"mode":"image","aspect":"16:9","count":1,"items":[{"media_id":media_id}]});
     fs::write(dir.join("media.json"), record.to_string()).unwrap();
     let source = dir.join(format!("{media_id}.png"));
@@ -83,7 +82,6 @@ fn recover_a_real_cached_image_without_a_browser_or_resubmission() {
     image::RgbImage::new(128, 128).save(&source).unwrap();
     invoke(&home, "recover", &json!({"project":project,"id":id}), false);
     assert!(!root.join("queue").exists());
-    assert!(root.join("paused").exists());
     fs::remove_dir_all(&home).unwrap();
 }
 
@@ -99,7 +97,7 @@ fn recover_one_known_clip_preserving_its_version_and_original_status() {
     );
     let dir = root.join(id.to_string());
     fs::create_dir_all(&dir).unwrap();
-    fs::write(root.join("paused"), "owner review").unwrap();
+    fs::create_dir(root.join("queue")).unwrap();
     let status = json!({"id":id,"state":"submission_uncertain","retry":false}).to_string();
     fs::write(dir.join("status.json"), &status).unwrap();
     let source = dir.join(format!("{media_id}.mp4"));
@@ -141,7 +139,7 @@ fn recover_one_known_clip_preserving_its_version_and_original_status() {
     invoke(&home, "recover", &job, false);
     fs::remove_file(&source).unwrap();
     let stopped = invoke(&home, "recover", &job, false);
-    assert_eq!(stopped["code"], "generation_paused");
+    assert_eq!(stopped["retry"], false);
     assert_eq!(fs::read_to_string(dir.join("status.json")).unwrap(), status);
     assert!(!root.join("worker.sock").exists());
     fs::remove_dir_all(&home).unwrap();
@@ -154,7 +152,7 @@ fn imported_ids_never_read_an_unrelated_job_directory() {
     let (project, id) = (Uuid::new_v4(), Uuid::new_v4());
     let dir = root.join(id.to_string());
     fs::create_dir_all(&dir).unwrap();
-    fs::write(root.join("paused"), "owner review").unwrap();
+    fs::create_dir(root.join("queue")).unwrap();
     fs::write(dir.join("status.json"), "reserved").unwrap();
     image::RgbImage::new(200, 200)
         .save(dir.join(format!("{id}.png")))
@@ -162,7 +160,7 @@ fn imported_ids_never_read_an_unrelated_job_directory() {
     let request =
         json!({"project":project,"media_id":id,"mode":"image","aspect":"1:1","out":"copy.png"});
     let stopped = invoke(&home, "download", &request, false);
-    assert_eq!(stopped["code"], "generation_paused");
+    assert_eq!(stopped["retry"], false);
     let imported = root.join("downloads").join(project.to_string());
     fs::create_dir_all(&imported).unwrap();
     #[cfg(unix)]

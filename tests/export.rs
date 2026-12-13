@@ -71,9 +71,5 @@ fn export_requests_validate_without_a_browser() {
     job["resolution"] = json!("4K");
     job["max_credits"] = json!(50);
     assert_eq!(invoke("run", &job, false)["code"], "credit_guard");
-    fs::write(root.join("paused"), "owner review").unwrap();
-    job["mode"] = json!("image");
-    job["max_credits"] = json!(0);
-    assert_eq!(invoke("run", &job, false)["code"], "generation_paused");
     fs::remove_dir_all(dir).unwrap();
 }

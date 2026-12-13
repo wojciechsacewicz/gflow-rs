@@ -1,3 +1,9 @@
+# 0.5.4
+
+- Remove the persistent generation lock, `resume` command and `generation_paused` flag. Older lock files are ignored.
+- Report `flow_security_warning` on the affected operation. Preserve job receipts, credit limits and duplicate protection. Never retry automatically.
+- Read older paused batches as ready without starting them. Refresh the agent skill and restart long-lived MCP connections on upgrade.
+
 # 0.5.3
 
 - Guide first use with a suggested next step. Login checks existing access, closes its own browser when Flow is ready and verifies the saved session.

@@ -5,13 +5,13 @@ use serde::Serialize;
 #[serde(rename_all = "snake_case")]
 pub(super) enum Phase {
     #[default]
+    #[serde(alias = "paused")]
     Ready,
     Dispatching,
     Submitting,
     SubmissionUncertain,
     DeliveryFailed,
     CancelRequested,
-    Paused,
     Cancelled,
     Blocked,
     Complete,
@@ -83,7 +83,7 @@ impl Queue {
     pub fn cancel(&mut self) {
         use Phase::*;
         self.state = match self.state {
-            Ready | Paused | Dispatching | Blocked | DeliveryFailed => Cancelled,
+            Ready | Dispatching | Blocked | DeliveryFailed => Cancelled,
             Submitting | SubmissionUncertain => CancelRequested,
             other => other,
         };
@@ -166,7 +166,6 @@ impl Queue {
                 let report = crate::run(&["status", &id], Value::Null);
                 self.settle_report(report.as_ref().ok())?;
             }
-            Phase::Paused => self.state = Phase::Ready,
             Phase::Ready
             | Phase::Complete
             | Phase::Cancelled
@@ -176,13 +175,9 @@ impl Queue {
         Ok(())
     }
 
-    pub fn claim(&mut self, paused: bool) -> Result<Option<usize>> {
+    pub fn claim(&mut self) -> Result<Option<usize>> {
         match self.state {
             Phase::Complete | Phase::Cancelled => Ok(None),
-            Phase::Ready if paused => {
-                self.state = Phase::Paused;
-                Ok(None)
-            }
             Phase::Ready if self.completed < self.jobs.len() => {
                 self.state = Phase::Dispatching;
                 Ok(Some(self.completed))
@@ -203,12 +198,12 @@ mod tests {
             "id":Uuid::new_v4(),"max_credits":0
         }))?
         .queue;
-        queue.claim(false)?;
+        queue.claim()?;
         queue.before_submit(id)?;
         assert!(!queue.settle_report(Some(&json!({"state":"delivery_failed","id":id})))?);
         queue.resume()?;
         assert_eq!(queue.report()["jobs"][0]["state"], "delivery_failed");
-        assert!(queue.claim(false).is_err());
+        assert!(queue.claim().is_err());
         Ok(())
     }
 
@@ -227,11 +222,11 @@ mod tests {
                 "jobs":jobs,"id":Uuid::new_v4(),"max_credits":0
             }))?
             .queue;
-            assert_eq!(queue.claim(false)?, Some(0));
+            assert_eq!(queue.claim()?, Some(0));
             assert!(queue.settle(true).is_err());
             queue.before_submit(queue.jobs[0].id)?;
             queue.settle(true)?;
-            assert_eq!(queue.claim(false)?, Some(1));
+            assert_eq!(queue.claim()?, Some(1));
             if committed {
                 queue.before_submit(queue.jobs[1].id)?;
                 if interrupted {
@@ -245,7 +240,7 @@ mod tests {
             } else {
                 assert!(queue.before_submit(queue.jobs[1].id).is_err());
             }
-            assert_eq!(queue.claim(false)?, None);
+            assert_eq!(queue.claim()?, None);
             assert_eq!(queue.completed, if committed { 2 } else { 1 });
             assert_eq!(queue.report()["jobs"][2]["state"], "cancelled");
         }

@@ -35,7 +35,7 @@ mkdir -p renders
 printf '{"project":"%s","id":"%s","out":"renders"}\n' "$PROJECT" "$JOB_ID" | gflow-rs recover
 ```
 
-The CLI verifies cached files first. It can copy a complete local result while generation is paused. When no local file exists, it needs an unpaused session and a verifiable result in the original project. Recovery never sends a generation prompt. It preserves the original job report and returns a separate delivery receipt with `state` set to `complete` or `partial`. Partial means that fewer IDs were known than the requested count. If no IDs were captured, inspect Flow before attempting another generation.
+The CLI verifies cached files first. When no local file exists, it needs an active session and a verifiable result in the original project. Recovery never sends a generation prompt. It preserves the original job report and returns a separate delivery receipt with `state` set to `complete` or `partial`. Partial means that fewer IDs were known than the requested count. If no IDs were captured, inspect Flow before attempting another generation.
 
 ## Download one media ID
 

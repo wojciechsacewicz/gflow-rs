@@ -17,6 +17,6 @@ This compares [gflow-cli 0.117.0 at 1745f2b1](https://github.com/ffroliva/gflow-
 | Edit and extend | Edit, extend, chain, assemble | [Edit or extend one existing project clip](clips.md) |
 | Recover media | Synced catalog and download | [Local library](media.md), recovery by job and download by media ID |
 | Project and account | Multiple profiles, project and character management | One dedicated profile per Linux user, list/create projects, credit balance |
-| After a security refusal | Behavior varies by operation | Persistent pause and owner review. No automatic resubmission. |
+| After a security refusal | Behavior varies by operation | From 0.5.4 the operation stops without locking future jobs. No automatic resubmission. |
 
 A newly listed model can work with the existing controls. A different duration range, attachment picker or result format can require a client update. Use `options` for choices, `plan` for local validation and `check` for the displayed settings and quote. None proves Google will accept the request.

@@ -84,8 +84,6 @@ fn fresh_profile_guides_the_owner_without_opening_chrome() {
     assert_eq!(local["session_checked"], false);
     assert!(!root.join("profile").exists());
     std::fs::write(root.join("paused"), "review").unwrap();
-    let paused = check("doctor");
-    assert_eq!(paused["next"], "owner_review");
-    assert!(paused.get("command").is_none());
+    assert_eq!(check("doctor"), local);
     std::fs::remove_dir_all(dir).unwrap();
 }

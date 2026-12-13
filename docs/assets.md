@@ -1,6 +1,6 @@
 # Reusing Flow images and characters
 
-To use one local file in several jobs, call `gflow-rs upload` once with a fresh job ID. This sends the file to the selected Flow project. Uploading requires an active session and the owner's prior acceptance of any required terms. A security pause blocks uploads.
+To use one local file in several jobs, call `gflow-rs upload` once with a fresh job ID. This sends the file to the selected Flow project. Uploading requires an active session and the owner's prior acceptance of any required terms.
 
 ```json
 {

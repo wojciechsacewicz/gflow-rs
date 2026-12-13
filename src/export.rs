@@ -96,7 +96,7 @@ impl Request {
         self.resolution
             .as_ref()
             .context("missing export resolution")?;
-        ensure!(!paused()?, "{PAUSED}");
+
         if self.billed() {
             ensure!(
                 self.max_credits > 0 && self.max_credits <= budget(),
@@ -306,7 +306,7 @@ pub fn run(b: &mut Browser, input: &Value, submit: bool) -> Result<Value> {
             "Network.enable",
             json!({"maxResourceBufferSize":8388608,"maxTotalBufferSize":33554432}),
         )?;
-        ensure!(!paused()?, "{PAUSED}");
+
         report.as_object_mut().unwrap().remove("submitted");
         report["state"] = json!(Stage::SubmissionUncertain);
         flow::save(&dir, &report)?;

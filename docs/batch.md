@@ -50,7 +50,7 @@ For a single MCP client, call the `batch` tool with `action: "start"` and the ma
 Keep the original manifest and reference files private and unchanged. Checkpoints under `~/.local/share/gflow-rs/batches/` store IDs, modes, limits, progress and a digest of the manifest and working directory. They don't store prompts or attachment bytes. Files referenced by path remain external. Once a row enters dispatch, its ID stays reserved even if the runner dies or you cancel. Other batches and standalone jobs cannot reuse it.
 
 - After an interruption, inspect batch and job status first. To continue, pass the identical manifest to `run` or `start` from the same directory. Completed rows are skipped.
-- A security pause stops submissions across clients. Only the owner can review the warning and clear the pause. The queue never restarts on its own.
+- A Flow security warning stops the current batch. Inspect the affected job before proceeding. Other batches remain independent. Old `paused` checkpoints load as `ready` and never start automatically.
 - A row marked `delivery_failed` stops the queue. Use `recover` with that row’s job ID and project. Recovery leaves the checkpoint intact.
 - An interrupted submission can advance only when the claimed job has a matching completed receipt. Partial or uncertain results stop the batch. A blocked pre-submit row never gets replayed. Check Flow before deciding whether to create a new batch for the remaining work.
 - Cancellation is final. If it wins the race with the pre-click checkpoint, no generation click occurs for that row. Uploads and setting changes may already have occurred. If the checkpoint wins, `cancel_requested` protects later rows while the active result settles.

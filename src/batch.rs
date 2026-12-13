@@ -126,9 +126,6 @@ impl Manifest {
                         "duplicate job id, use status"
                     );
                 }
-                if paused()? {
-                    queue.claim(true)?;
-                }
             }
             Ok(())
         })?;
@@ -143,14 +140,13 @@ impl Manifest {
             }
             Phase::Complete | Phase::Cancelled => return Ok(self.queue.report()),
             Phase::Ready => {}
-            Phase::Paused => return Err(self.queue.stop(PAUSED)),
             _ => bail!("invalid batch checkpoint"),
         }
         if let Some(channel) = notify.take() {
             acknowledge(channel, self.queue.report())?;
         }
         while let Some(index) = store.change(&mut self.queue, false, |q| {
-            let next = q.claim(paused()?)?;
+            let next = q.claim()?;
             if let Some(i) = next
                 && Store::reserve(q.id, q.jobs[i].id).is_err()
             {
@@ -173,15 +169,19 @@ impl Manifest {
                 return Ok(self.queue.report());
             }
             if !complete {
-                return Err(self.queue.stop(if paused()? {
-                    PAUSED
-                } else {
-                    "batch row did not complete, inspect job status"
-                }));
+                if let Err(error) = &result
+                    && security_stop(&format!("{error:#}"))
+                {
+                    return Err(self
+                        .queue
+                        .stop("Flow security challenge, inspect job status"));
+                }
+                return Err(self
+                    .queue
+                    .stop("batch row did not complete, inspect job status"));
             }
         }
         match self.queue.state {
-            Phase::Paused => Err(self.queue.stop(PAUSED)),
             Phase::Blocked => Err(self.queue.stop("batch row reservation failed")),
             _ => Ok(self.queue.report()),
         }

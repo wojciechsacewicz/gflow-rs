@@ -19,11 +19,10 @@ fn request(home: &std::path::Path, args: &[&str], data: &Value) -> Value {
     value
 }
 #[test]
-fn validate_bindings_and_pauses_without_a_worker() {
+fn validate_bindings_without_a_worker() {
     let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
     let state = root.join(".local/share/gflow-rs");
     std::fs::create_dir_all(&state).unwrap();
-    std::fs::write(state.join("paused"), "owner review").unwrap();
     let id = Uuid::new_v4();
     let project = Uuid::new_v4();
     let reference = Uuid::new_v4();
@@ -31,21 +30,12 @@ fn validate_bindings_and_pauses_without_a_worker() {
     let plan = request(&root, &["plan", "image"], &job);
     assert_eq!(plan["refs"], 2, "{plan}");
     assert_eq!(plan["submitted"], false);
-    assert_eq!(
-        request(&root, &["image"], &job)["code"],
-        "generation_paused"
-    );
     job["frame_ids"] = json!([reference]);
     assert_eq!(request(&root, &["plan", "video"], &job)["code"], "refused");
     job.as_object_mut().unwrap().remove("ref_ids");
     job.as_object_mut().unwrap().remove("characters");
     assert_eq!(request(&root, &["plan", "video"], &job)["frames"], 1);
     assert_eq!(request(&root, &["plan", "image"], &job)["code"], "refused");
-    assert!(
-        request(&root, &["doctor"], &Value::Null)["generation_paused"]
-            .as_bool()
-            .unwrap()
-    );
     assert!(!state.join("worker.sock").exists());
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -33,7 +33,7 @@ printf '{"id":"%s","name":"Product photos"}\n' "$ID" | gflow-rs project create
 gflow-rs status "$ID"
 ```
 
-The MCP tool `project_create` takes the same fields. The local reservation blocks a second attempt with that UUID. Creation is disabled during a security pause.
+The MCP tool `project_create` takes the same fields. The local reservation blocks a second attempt with that UUID.
 
 | Saved state | Meaning |
 | --- | --- |

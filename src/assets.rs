@@ -1,4 +1,4 @@
-use crate::{Job, PAUSED, browser::Browser, flow, home, paused};
+use crate::{Job, browser::Browser, flow, home};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -44,7 +44,6 @@ enum UploadState {
 }
 
 pub fn upload(b: &mut Browser, input: &Value) -> Result<Value> {
-    ensure!(!paused()?, "{PAUSED}");
     let request = Request::parse(input)?;
     ensure!(b.project == Some(request.project), "wrong project");
     let image = upload::Image::read(&request.path)?;

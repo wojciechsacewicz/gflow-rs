@@ -15,7 +15,7 @@ pub fn login() -> Result<Value> {
         io::stdin().is_terminal(),
         "owner login requires a terminal and a private display"
     );
-    ensure!(!paused()?, "{PAUSED}");
+
     if home()?.join("profile").is_dir() {
         eprintln!("Checking your saved Flow session…");
         match verify() {

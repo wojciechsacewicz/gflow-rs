@@ -1,6 +1,6 @@
 # Local SVG and PNG layers
 
-Use these commands when you already have separate PNGs or an SVG with embedded PNGs. Both work offline, even when generation is paused. They never submit a prompt, spend credits or invoke Nano Banana 3. Separating a flat image into objects and generating vector artwork from text still require other tools.
+Use these commands when you already have separate PNGs or an SVG with embedded PNGs. Both work offline. They never submit a prompt, spend credits or invoke Nano Banana 3. Separating a flat image into objects and generating vector artwork from text still require other tools.
 
 ## Compose an SVG
 

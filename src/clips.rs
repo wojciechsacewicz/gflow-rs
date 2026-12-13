@@ -96,7 +96,6 @@ pub fn run(browser: &mut Browser, action: &str, input: &Value, submit: bool) -> 
     let (req, operation) = validated(action, input)?;
     ensure!(browser.project == Some(req.project), "wrong project");
     if submit {
-        ensure!(!paused()?, "{PAUSED}");
         ensure!(
             req.id.is_some() && req.max_credits > 0 && req.max_credits <= budget(),
             "credit_guard"
@@ -143,7 +142,7 @@ pub fn run(browser: &mut Browser, action: &str, input: &Value, submit: bool) -> 
     let dir = home()?.join(id.to_string());
     records::prior_warnings(browser)?;
     let point = editor(browser, "target", &data)?;
-    ensure!(!paused()?, "{PAUSED}");
+
     fs::create_dir(&dir).context("could not reserve clip job ID")?;
     let mut report = json!({"id":id,"project":req.project,"source_media_id":req.media_id,"source_workflow_id":workflow,"action":action,
         "state":"submission_uncertain","retry":false,"credits":credits,"browser_mode":browser.mode});

@@ -83,7 +83,7 @@ fn parse<'a>(args: &[&'a str], input: &Value) -> Result<Request<'a>> {
                 !home()?.join(create.id.to_string()).try_exists()?,
                 "duplicate job id, use status"
             );
-            ensure!(!paused()?, "{PAUSED}");
+
             Ok(Request::Create(create))
         }
         _ => bail!("invalid discovery request"),
@@ -107,7 +107,7 @@ pub fn run(b: &mut Browser, args: &[&str], input: &Value) -> Result<Value> {
         Request::Doctor => {
             page(b, "home", &Value::Null)?;
             Ok(
-                json!({"projects_page_ready":true,"session_checked":true,"signed_in":true,"generation_paused":paused()?,"submitted":false}),
+                json!({"projects_page_ready":true,"session_checked":true,"signed_in":true,"submitted":false}),
             )
         }
         Request::Options {
@@ -250,7 +250,7 @@ fn create_project(b: &mut Browser, create: Create) -> Result<Value> {
     fs::create_dir(&dir).context("could not reserve project id")?;
     crate::platform::sync_dir(root)?;
     Creation::Uncertain.record(&dir, id)?;
-    ensure!(!paused()?, "{PAUSED}");
+
     b.begin_capture();
     let created = page(b, "create", &Value::Null)
         .and_then(|_| reply(b, "jHPbke"))
