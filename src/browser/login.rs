@@ -55,7 +55,8 @@ pub fn login() -> Result<Value> {
 
 fn wait_for_flow(browser: &mut Browser, origin: &str, timeout: Duration) -> Result<()> {
     let deadline = Instant::now() + timeout;
-    let mut seen = false;
+    let mut seen = browser.session.is_string();
+    let mut failed_target = Value::Null;
     let mut attached = Value::Null;
     let prefix = format!("{origin}/");
     while Instant::now() < deadline {
@@ -100,7 +101,16 @@ fn wait_for_flow(browser: &mut Browser, origin: &str, timeout: Duration) -> Resu
             if let Some(page) = flow {
                 if attached != page["targetId"] {
                     browser.session = Value::Null;
-                    browser.attach_page(&page["targetId"])?;
+                    if let Err(error) = browser.attach_page(&page["targetId"]) {
+                        if failed_target == page["targetId"] {
+                            return Err(error);
+                        }
+                        failed_target = page["targetId"].clone();
+                        attached = Value::Null;
+                        std::thread::sleep(Duration::from_millis(400));
+                        continue;
+                    }
+                    failed_target = Value::Null;
                     attached = page["targetId"].clone();
                 }
                 let check = format!(
