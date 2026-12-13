@@ -45,12 +45,12 @@ jobs:
         name: Install pinned Intel FFmpeg tools
         run: |
           cd "$RUNNER_TEMP"
-          curl -fLsS --retry 3 https://evermeet.cx/ffmpeg/ffmpeg-9.1.zip -o ffmpeg.zip
-          curl -fLsS --retry 3 https://evermeet.cx/ffmpeg/ffprobe-9.1.zip -o ffprobe.zip
-          echo '9962f7b3c01af9ac89673c91df9ef998343a280ac0857c295e2d2a301820598a  ffmpeg.zip' | shasum -a 256 -c -
-          echo 'fe81b028c213d6387a5c6b315692b3ceddcd31eb6dae55bbcae257a862573918  ffprobe.zip' | shasum -a 256 -c -
-          unzip -q ffmpeg.zip ffmpeg
-          unzip -q ffprobe.zip ffprobe
+          curl -fLsS --retry 2 --max-time 60 https://registry.npmjs.org/@ffmpeg-installer/darwin-x64/-/darwin-x64-4.1.0.tgz -o ffmpeg.tgz
+          curl -fLsS --retry 2 --max-time 60 https://registry.npmjs.org/@ffprobe-installer/darwin-x64/-/darwin-x64-5.1.0.tgz -o ffprobe.tgz
+          echo '4f22b9ce0c0507e3f4cd6e822fb23214abc5fb70d48eb046ff94a1484299cdbf  ffmpeg.tgz' | shasum -a 256 -c -
+          echo 'efe50b1fc86deb59a0263013a3f2c08ad5771ad1258a436e117e44b75ec8bd47  ffprobe.tgz' | shasum -a 256 -c -
+          tar -xzf ffmpeg.tgz --strip-components=1 package/ffmpeg
+          tar -xzf ffprobe.tgz --strip-components=1 package/ffprobe
           chmod +x ffmpeg ffprobe
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - if: runner.os != 'Linux'
