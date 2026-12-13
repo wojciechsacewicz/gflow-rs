@@ -107,7 +107,7 @@ impl Operation {
                 ensure!(!id.is_nil(), "empty project ID");
                 Self::Models(id)
             }
-            ["options", _, id] => {
+            ["options", _, id] | ["doctor", "live", "--deep", id] => {
                 discovery::validate(args, input)?;
                 Self::Discover(Some(Uuid::parse_str(id)?))
             }

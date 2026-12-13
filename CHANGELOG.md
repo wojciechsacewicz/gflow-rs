@@ -1,3 +1,12 @@
+# 0.5.2
+
+- Select the media menu even when collections and tools have their own add buttons. Match upload replies to the project and check the unique upload name when metadata lacks an ID.
+- Attach images through the ingredient picker. Check thumbnails alongside character mentions before submission. Recheck the highlighted asset without a fixed 3.5 second wait.
+- Save images with their verified extension and return the actual path. Existing files stay untouched.
+- Report `delivery_failed` separately from uncertain submission. Recover by job ID without regenerating. Batches stop on the failed row.
+- Keep completed image and video replies short. Full diagnostics remain available through `status`.
+- Inspect project controls without editing a draft using `doctor live --deep PROJECT` or MCP `doctor` with `live` and `project`.
+
 # 0.5.1
 
 - Fixed false draft mismatches when Chrome represents line breaks as paragraphs or empty blocks. A changed prompt or attachment still stops submission.

@@ -377,6 +377,7 @@ pub fn collect(
         )?;
         verified.push((file, asset));
     }
+    diagnostics["phase"] = json!("publish");
     let outputs = catalog::deliver(verified, job.out.as_deref())?;
     Ok(
         json!({"id":job.id,"grid_recovery":grid_recovery,"result_wait_ms":generation,"download_ms":start.elapsed().as_millis()-generation,"state":catalog::delivery(outputs.len(),job.count.unwrap()),"files":outputs,"retry":false}),

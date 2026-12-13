@@ -29,7 +29,7 @@ fn picker_disambiguates_media_and_refuses_duplicate_titles() -> Result<()> {
         let req = json!({"project":id,"frame":frame,"target":target,"previous":previous});
         let ready = call(&mut b, "open", &req)?;
         assert!(ready["error"].is_null(), "{ready}");
-        if !frame {
+        if target["character"].is_string() {
             type_query(&mut b, "@")?;
         }
         let choice = call(&mut b, "search", &ready)?;
@@ -57,6 +57,15 @@ fn picker_disambiguates_media_and_refuses_duplicate_titles() -> Result<()> {
                 b.eval("window.chosen")?,
                 if multiple { "wrong" } else { "right" }
             );
+            if multiple {
+                let verify = json!({"project":id,"previous":result});
+                assert_eq!(call(&mut b, "verify", &verify)?, true);
+                b.eval("document.querySelector('.chip-container img').src='/asb/wrong';true")?;
+                assert_eq!(
+                    call(&mut b, "verify", &verify)?["error"],
+                    "bound assets changed"
+                );
+            }
             previous = result;
         }
     }
@@ -69,7 +78,13 @@ fn upload_menu_opens_the_file_chooser_and_respects_consent() -> Result<()> {
     let project = Uuid::new_v4();
     let html = r#"
         <button class="settings-trigger-button">Options</button>
-        <button onclick="menu.hidden=false"><mat-icon>add</mat-icon></button>
+        <flow-prompt-box><button class="add-menu-trigger">+</button><div contenteditable="true">draft</div>
+          <button disabled><mat-icon>arrow_forward</mat-icon></button></flow-prompt-box>
+        <flow-image-tile><img data-media-id="other" width="12" height="12"><flow-tile-hover-footer><span class="footer-title">other.png</span></flow-tile-hover-footer></flow-image-tile>
+        <flow-image-tile><img data-media-id="wanted" width="12" height="12"><flow-tile-hover-footer><span class="footer-title">unique.png</span></flow-tile-hover-footer></flow-image-tile>
+        <button><mat-icon>add</mat-icon>Create collection</button>
+        <button><mat-icon>add</mat-icon>Create tool</button>
+        <button class="mat-mdc-menu-trigger" onclick="menu.hidden=false"><mat-icon>add</mat-icon></button>
         <div id="menu" class="cdk-overlay-pane" hidden>
           <button role="menuitem" onclick="file.click()"><mat-icon>upload</mat-icon></button>
         </div>
@@ -84,6 +99,17 @@ fn upload_menu_opens_the_file_chooser_and_respects_consent() -> Result<()> {
     );
     assert_eq!(b.eval("menu.hidden")?, true);
     b.eval("consent.remove();true")?;
+    let check = b.action("doctor", &json!({"project":project}))?;
+    assert_eq!(check["controls"]["upload"], true);
+    assert_eq!(check["ready"], true);
+    let matched = b.action("uploaded", &json!({"project":project,"name":"unique.png"}))?;
+    assert_eq!(matched["ids"], json!(["wanted"]));
+    assert_eq!(
+        b.eval("document.querySelector('[contenteditable]').innerText")?,
+        "draft"
+    );
+    assert_eq!(check["submitted"], false);
+    assert_eq!(b.eval("menu.hidden")?, true);
     let node = upload::chooser(&mut b, project)?;
     let details = b.call("DOM.describeNode", json!({"backendNodeId":node}))?;
     assert_eq!(details["node"]["nodeName"], "INPUT");

@@ -31,8 +31,8 @@ const TOOLS: &[Tool] = &[
     ),
     tool(
         "doctor",
-        "Check local setup. Set live to open the Flow projects page.",
-        "live",
+        "Check setup. Set live for Flow, add project to inspect controls without submitting.",
+        "live project",
         "",
     ),
     tool("projects", "Read visible project IDs.", "", ""),
@@ -221,6 +221,12 @@ fn call(tool: &Tool, mut input: Value) -> Result<Value> {
                 && live.as_bool().context("expected boolean live")?
             {
                 argv.push("live".into());
+                if args.contains_key("project") {
+                    argv.push("--deep".into());
+                    argv.push(take(args, "project")?);
+                }
+            } else {
+                ensure!(!args.contains_key("project"), "project requires live=true");
             }
         }
         "batch" | "design" | "upscale" | "clip" => {

@@ -23,6 +23,7 @@ struct Create {
 enum Request<'a> {
     Credits,
     Doctor,
+    Controls(Uuid),
     Options {
         project: Uuid,
         mode: &'a str,
@@ -36,6 +37,11 @@ fn parse<'a>(args: &[&'a str], input: &Value) -> Result<Request<'a>> {
     match args {
         ["credits"] if empty => Ok(Request::Credits),
         ["doctor", "live"] if empty => Ok(Request::Doctor),
+        ["doctor", "live", "--deep", id] if empty => {
+            let project = Uuid::parse_str(id).context("invalid project")?;
+            ensure!(!project.is_nil(), "invalid project");
+            Ok(Request::Controls(project))
+        }
         ["options", mode, project] if MODES.contains(mode) => {
             let project = Uuid::parse_str(project).context("invalid project")?;
             ensure!(!project.is_nil(), "invalid project");
@@ -93,6 +99,10 @@ pub fn run(b: &mut Browser, args: &[&str], input: &Value) -> Result<Value> {
         Request::Credits => {
             let credits = balance(&reply(b, "nzlxg")?)?;
             Ok(json!({"credits":credits,"source":"flow.google.com","submitted":false}))
+        }
+        Request::Controls(project) => {
+            ensure!(b.project == Some(project), "wrong project");
+            b.action("doctor", &json!({"project":project}))
         }
         Request::Doctor => {
             page(b, "home", &Value::Null)?;

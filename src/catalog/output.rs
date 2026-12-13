@@ -52,7 +52,7 @@ pub fn check_destination(out: Option<&Path>, count: u8, video: bool) -> Result<(
 
 pub fn publish(source: &Path, out: &Path, media_id: Uuid, ext: &str) -> Result<PathBuf> {
     check_out(Some(out), 1)?;
-    let dest = if out.is_dir() {
+    let mut dest = if out.is_dir() {
         out.join(format!("{media_id}.{ext}"))
     } else {
         out.to_owned()
@@ -62,10 +62,19 @@ pub fn publish(source: &Path, out: &Path, media_id: Uuid, ext: &str) -> Result<P
         .and_then(|s| s.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    ensure!(
-        suffix == ext || (ext == "jpg" && suffix == "jpeg"),
-        "output extension must match the original file ({ext})"
-    );
+    if suffix != ext && !(ext == "jpg" && suffix == "jpeg") {
+        ensure!(
+            matches!(suffix.as_str(), "png" | "jpg" | "jpeg" | "webp")
+                && matches!(ext, "png" | "jpg" | "webp"),
+            "output format mismatch"
+        );
+        dest.set_extension(ext);
+        ensure!(
+            dest.symlink_metadata()
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound),
+            "output already exists, choose another name"
+        );
+    }
     let temp = dest.with_file_name(format!(".{}.part", Uuid::new_v4()));
     let mut file = fs::File::options()
         .create_new(true)

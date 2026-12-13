@@ -21,7 +21,7 @@ gflow-rs plan image <<'JSON'
 JSON
 ```
 
-Expect version 0.5.1 and a plan with `"submitted":false`. This example uses a placeholder project. The installed binary runs without Node or Python.
+Expect version 0.5.2 and a plan with `"submitted":false`. This example uses a placeholder project. The installed binary runs without Node or Python.
 
 For browser operations check `doctor` for executable Google Chrome at `/opt/google/chrome/chrome`, curl, Xvfb, xauth and xvfb-run. Video delivery needs FFmpeg's ffprobe. Use the owner's approved software sources. Windowed Chrome on a virtual display is the default. Set `GFLOW_RS_BROWSER=headless` for native headless mode. Both start fresh processes and keep the same private profile. Leave paid operations disabled unless the owner sets a budget.
 

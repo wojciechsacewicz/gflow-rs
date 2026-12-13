@@ -12,6 +12,11 @@ fn discovery_rejects_bad_requests_before_starting_a_worker() {
     let project = Uuid::new_v4().to_string();
     for (args, payload, error) in [
         (
+            vec!["doctor", "live", "--deep", "invalid"],
+            json!({}),
+            "invalid project",
+        ),
+        (
             vec!["options", "image", &project],
             json!({"model":""}),
             "invalid model",

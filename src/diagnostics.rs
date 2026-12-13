@@ -124,6 +124,12 @@ impl std::error::Error for JobReport {}
 pub fn stopped(mut report: Value, diag: Value, error: &anyhow::Error) -> JobReport {
     if report["state"] == "preparing" {
         report["state"] = json!("stopped_before_submit");
+    } else if diag["phase"] == "publish"
+        || diag["phase"] == "download" && diag["evidence"] == "identified"
+    {
+        report["state"] = json!("delivery_failed");
+        report["submitted"] = json!(true);
+        report["next"] = json!("recover");
     } else if diag["response"]["refused"] == true {
         report["state"] = json!("refused");
     }
@@ -219,6 +225,22 @@ mod tests {
             assert_eq!(output, worker);
             assert_eq!(output["code"], "generation_paused");
             assert_eq!(output["state"], expected);
+            assert_eq!(output["retry"], false);
+        }
+    }
+
+    #[test]
+    fn delivery_errors_keep_the_recovery_action_across_worker_and_cli() {
+        for phase in ["download", "publish"] {
+            let report = stopped(
+                json!({"state":"submission_uncertain"}),
+                json!({"phase":phase,"evidence":"identified"}),
+                &anyhow::anyhow!("write failed"),
+            );
+            let worker = response(Err(report.into()));
+            let output = response(Err(JobReport(worker).into()));
+            assert_eq!(output["code"], "delivery_failed");
+            assert_eq!(output["next"], "recover");
             assert_eq!(output["retry"], false);
         }
     }

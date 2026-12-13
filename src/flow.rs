@@ -150,6 +150,11 @@ pub fn execute(
             v["project"] = json!(job.project);
             v["credits"] = json!(credits);
             save(&state.dir, &v)?;
+            if v["state"] == "complete"
+                && let Some(fields) = v.as_object_mut()
+            {
+                fields.remove("diagnostics");
+            }
             Ok(v)
         }
         Err(e) => {

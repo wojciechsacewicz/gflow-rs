@@ -85,7 +85,7 @@ impl Image {
                 "DOM.setFileInputFiles",
                 json!({"files":[copy],"backendNodeId":node}),
             )?;
-            let id = receive(b, project)?;
+            let id = receive(b, project, &self.name)?;
             b.call("Network.disable", json!({}))?;
             let folder = store(project)?;
             fs::create_dir_all(&folder)?;
@@ -133,11 +133,12 @@ pub(super) fn caption(project: Uuid, id: Uuid) -> Result<Option<String>> {
     Ok(Some(name))
 }
 
-fn receive(b: &mut Browser, project: Uuid) -> Result<Uuid> {
+fn receive(b: &mut Browser, project: Uuid, name: &str) -> Result<Uuid> {
     let start = Instant::now();
+    let mut verify_tile = false;
     while start.elapsed() < Duration::from_secs(60) {
         b.await_reply(Duration::from_millis(300))?;
-        let grid = b.action("grid", &json!({"project":project}));
+        let grid = b.action("uploaded", &json!({"project":project,"name":name}));
         let mut found = None;
         while let Some(reply) = b.responses.pop() {
             ensure!(
@@ -166,43 +167,68 @@ fn receive(b: &mut Browser, project: Uuid) -> Result<Uuid> {
                 result => result,
             };
             if reply.rpc.as_deref() == Some("maseQ") {
-                found = Some(if found.is_none() {
+                found = Some(if found.is_none() && !verify_tile {
                     frames.and_then(|rows| upload_id(&rows, project))
                 } else {
                     Err(anyhow::anyhow!("ambiguous upload response"))
                 });
             }
         }
-        grid?;
+        let tiles = grid?;
         if let Some(result) = found {
-            return result;
+            if let Some(id) = result? {
+                return Ok(id);
+            }
+            verify_tile = true;
+        }
+        if verify_tile {
+            match tiles["ids"]
+                .as_array()
+                .context("missing upload grid")?
+                .as_slice()
+            {
+                [] => continue,
+                [id] => {
+                    let id = Uuid::parse_str(id.as_str().context("invalid upload tile")?)?;
+                    ensure!(!id.is_nil() && id != project, "invalid uploaded media id");
+                    return Ok(id);
+                }
+                _ => bail!("ambiguous uploaded filename"),
+            }
         }
     }
     bail!("upload not confirmed, inspect the project before another upload")
 }
 
-fn upload_id(frames: &[Value], project: Uuid) -> Result<Uuid> {
-    let [frame] = frames else {
-        bail!("ambiguous upload reply")
-    };
-    ensure!(frame[1] == "maseQ" && frame[5].is_null(), "upload refused");
+fn upload_id(frames: &[Value], project: Uuid) -> Result<Option<Uuid>> {
+    let mut uploads = frames.iter().filter(|row| row[1] == "maseQ");
+    let frame = uploads.next().context("missing upload reply")?;
+    ensure!(uploads.next().is_none(), "ambiguous upload reply");
+    ensure!(frame[5].is_null(), "upload refused");
     let payload: Value =
         serde_json::from_str(frame[2].as_str().context("missing upload response")?)
             .context("invalid upload response")?;
-    let item = if payload[0].is_array() {
-        ensure!(
-            payload.as_array().is_some_and(|v| v.len() == 1),
-            "ambiguous upload reply"
-        );
-        &payload[0]
-    } else {
-        &payload
-    };
     let id = |v: &Value| v.as_str().and_then(|s| Uuid::parse_str(s).ok());
-    ensure!(id(&item[1]) == Some(project), "upload project mismatch");
-    id(&item[0])
-        .filter(|i| !i.is_nil() && *i != project)
-        .context("missing upload media id")
+    let rows = payload.as_array().context("invalid upload data")?;
+    ensure!(!rows.is_empty(), "empty upload data");
+    let items = if payload[0].is_array() {
+        rows.as_slice()
+    } else {
+        std::slice::from_ref(&payload)
+    };
+    let mut found = None;
+    for item in items {
+        if let Some(owner) = id(&item[1]) {
+            ensure!(owner == project, "upload project mismatch");
+            let media = id(&item[0]).context("missing upload media id")?;
+            ensure!(
+                !media.is_nil() && media != project,
+                "invalid upload media id"
+            );
+            ensure!(found.replace(media).is_none(), "ambiguous upload reply");
+        }
+    }
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -227,7 +253,20 @@ mod tests {
         let text = json!([frame]).to_string();
         let frames =
             diagnostics::inspect(&text, 200, Some("maseQ"), false, false, &mut Value::Null)?;
-        assert_eq!(upload_id(&frames, project)?, media);
+        assert_eq!(upload_id(&frames, project)?, Some(media));
+        let extra = reply(json!([[media, project], ["metadata"]]));
+        assert_eq!(
+            upload_id(&[json!(["wrb.fr", "iFxMud"]), extra], project)?,
+            Some(media)
+        );
+        assert!(
+            upload_id(
+                &[reply(json!([[media, project], [Uuid::new_v4(), project]]))],
+                project
+            )
+            .is_err()
+        );
+        assert_eq!(upload_id(&[reply(json!([["metadata"]]))], project)?, None);
         assert!(upload_id(&frames, Uuid::new_v4()).is_err());
         assert!(upload_id(&[frame.clone(), frame], project).is_err());
         assert!(upload_id(&[reply(json!([project, project]))], project).is_err());

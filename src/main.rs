@@ -61,7 +61,7 @@ fn caps(mode: browser::Mode) -> Value {
                  "max_credits":budget(),"duration":[3,15],"max_refs":7},
         "count":[1,2,3,4],"generation_paused":paused().unwrap_or(true),"browser_mode":mode,"browser_reuse":false,"headless":mode==browser::Mode::Headless,"provider":"flow.google.com","live_verified":false,
         "commands":["capabilities","login","stop","resume","plan image|video","models image|video PROJECT","projects",
-                    "check image|video","image","video","status ID","mcp","options image|video PROJECT","credits","doctor [live]","project create",
+                    "check image|video","image","video","status ID","mcp","options image|video PROJECT","credits","doctor [live [--deep PROJECT]]","project create",
                     "upload","library","download","recover","upscale plan|options|run","clip edit|extend plan|check|run","design svg|layers",
                     "batch plan|run|start","batch status|cancel ID"]
     })
@@ -116,9 +116,10 @@ fn response(r: Result<Value>) -> Value {
         } else if detail.contains("credit_guard") {
             "credit_guard"
         } else if let Some(job) = e.downcast_ref::<diagnostics::JobReport>()
-            && job.0["state"] == "submission_uncertain"
+            && let Some(state @ ("submission_uncertain" | "delivery_failed" | "upload_uncertain")) =
+                job.0["state"].as_str()
         {
-            "submission_uncertain"
+            state
         } else {
             "refused"
         };

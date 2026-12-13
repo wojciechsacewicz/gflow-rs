@@ -5,6 +5,7 @@ These commands start Chrome with your dedicated Flow profile. They never submit 
 ## Check access and credits
 
 - `gflow-rs doctor live` opens the projects page and checks for its creation control without clicking. A ready page doesn't prove Google will accept a generation.
+- `gflow-rs doctor live --deep PROJECT` checks the composer, settings, upload menu, ingredient button and submit control without clicking or changing a draft. MCP accepts `doctor` with `live: true` and a `project` UUID. Inspect `ready` and individual `controls`. This does not test a file upload or grant consent.
 - `gflow-rs credits` reads the credit balance from the page's own network reply. If it can't confirm the amount, it returns an error. This value is separate from the daily image quota, job quote and local budget.
 
 The MCP calls are `doctor` with `{"live":true}` and `credits` with `{}`.

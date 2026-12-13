@@ -22,9 +22,10 @@ async (op,j)=>{
   const enabled=e=>e.isConnected&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'
   const click=e=>{guard();if(!enabled(e))fail('attachment control unavailable');e.click()}
   const thumb=img=>img?.getAttribute('src')?.match(/\/asb\/([A-Za-z0-9_-]+)/)?.[1]||''
-  const snapshot=()=>j.frame?
-    all('flow-prompt-box button.chip-container:has(img)').map(e=>({thumb:thumb(e.querySelector('img'))})):
-    all('.mention-chip').map(e=>({kind:e.dataset.referenceType,name:e.textContent.trim().replace(/^@/,'').trim(),id:e.dataset.entityId||''}))
+  const snapshot=()=>[
+    ...all('flow-prompt-box button.chip-container:has(img)').map(e=>({kind:'media',thumb:thumb(e.querySelector('img'))})),
+    ...all('.mention-chip').map(e=>({kind:e.dataset.referenceType,name:e.textContent.trim().replace(/^@/,'').trim(),id:e.dataset.entityId||''}))
+  ]
   const existing=(current=snapshot())=>{
     if(current.length!==j.previous.length||
       current.some((e,i)=>['name','id','thumb','kind'].some(k=>e[k]!==j.previous[i][k])))fail('bound assets changed')
@@ -72,6 +73,8 @@ async (op,j)=>{
         const empty=all('flow-prompt-box button.empty-chip')
         if(empty.length!==2-j.previous.length)fail('unexpected frame slots')
         click(empty[0])
+      }else if(!j.target.character){
+        click(one(all('flow-prompt-box button.add-menu-trigger'),'add ingredients'))
       }else{
         const editor=one(all('[contenteditable=true]'),'composer unavailable')
         editor.focus()
@@ -95,6 +98,7 @@ async (op,j)=>{
     if(op!=='commit')fail('unsupported attachment operation')
     const option=await wait(selection,'no matching asset in this project',18000)
     const expected=title(option.row)
+    const selectedThumb=thumb(option.row.querySelector('img'))
     const before=j.previous.length
     if(j.frame){
       click(option.row)
@@ -111,19 +115,24 @@ async (op,j)=>{
         const old=current.active
         current=await wait(()=>{const s=selection();return s.active&&s.active!==old&&s},'could not highlight asset',1000)
       }
-      // Flow loads option details after the keyboard highlight moves.
-      await new Promise(resolve=>setTimeout(resolve,3500))
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
       const chosen=selection()
-      if(!chosen||chosen.row!==chosen.active||title(chosen.row)!==expected)fail('active asset changed')
+      if(!chosen||chosen.row!==chosen.active||title(chosen.row)!==expected||thumb(chosen.row.querySelector('img'))!==selectedThumb)fail('active asset changed')
       existing()
       key('Enter',13)
     }
-    await wait(()=>!all(picker).length&&snapshot().length===before+1,'attachment not committed')
+    await wait(()=>{
+      if(all(picker).length)return false
+      const now=snapshot()
+      return now.length===before+1&&(now[before].thumb===undefined||now[before].thumb)
+    },'attachment not committed')
     const after=snapshot()
     existing(after.slice(0,before))
     const last=after[before]
     if(j.frame){
       if(j.token&&last.thumb&&j.token!==last.thumb)fail('wrong frame thumbnail')
+    }else if(!j.target.character&&last.thumb!==undefined){
+      if(!selectedThumb||last.thumb!==selectedThumb)fail('wrong reference thumbnail')
     }else{
       const kind=j.target.character?'entity':'media'
       if(!expected||last.kind!==kind||!same(last.name,expected))fail('wrong attachment type or title')

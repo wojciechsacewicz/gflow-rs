@@ -67,6 +67,10 @@ fn mcp_cli_share_contract() {
         ("tools/list", json!({})),
         ("tools/call", json!({"name":"plan","arguments":args})),
         ("tools/call", json!({"name":"video","arguments":job})),
+        (
+            "tools/call",
+            json!({"name":"doctor","arguments":{"project":job["project"]}}),
+        ),
     ] {
         writeln!(
             stdin,
@@ -99,6 +103,12 @@ fn mcp_cli_share_contract() {
         plan
     );
     assert_eq!(v[3]["result"]["isError"], true);
+    assert!(
+        v[4]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("project requires live=true")
+    );
 }
 #[test]
 fn real_reference_and_video_bounds() {

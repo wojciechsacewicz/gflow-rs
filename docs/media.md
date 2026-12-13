@@ -14,7 +14,7 @@ For video, Flow can identify the clip before sending its download link. Once eve
 
 Set `out` in the job JSON. For one result, use an existing directory or a new file path such as `renders/poster.jpg`. For multiple results, use an existing directory. The CLI names each file in that directory after its media ID. Relative paths start in the caller's working directory. MCP paths start in the server's working directory.
 
-Choose a directory if you don't know the format. A file destination must match the verified format. The CLI preserves the original bytes and refuses to replace an existing file. Local results stay in private storage even if the destination fails. A failed copy can follow a successful generation. Use a fresh destination and recover instead of submitting another job.
+Choose a directory if you don't know the format. For images, the CLI adjusts a mismatched image suffix to the verified format. For example, a JPEG requested as `poster.png` is saved as `poster.jpg`. Read `files[].path` for the actual destination. The CLI preserves the original bytes and refuses to replace either existing file. Local results stay in private storage even if the destination fails. A failed copy can follow a successful generation. Use a fresh destination and recover instead of submitting another job.
 
 ## Find a result
 
@@ -27,6 +27,8 @@ printf '{"project":"%s"}\n' "$PROJECT" | gflow-rs library
 Each entry includes the job ID, project, media ID, mode, aspect and private cache path. A null path means the ID was recorded but the file is absent. The library indexes generation manifests written since 0.5.0. It doesn't enumerate the entire Flow account.
 
 ## Recover a job
+
+A completed image or video reply omits diagnostic details. Read `status ID` to see them. If a job returns `delivery_failed` with `next: "recover"`, use the original project and job ID with a fresh destination. Never submit the prompt again to fix a download.
 
 ```sh
 mkdir -p renders

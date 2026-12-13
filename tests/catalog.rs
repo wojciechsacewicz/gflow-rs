@@ -48,6 +48,13 @@ fn recover_a_real_cached_image_without_a_browser_or_resubmission() {
         fs::read(&source).unwrap()
     );
     invoke(&home, "recover", &job, false);
+    let mismatch = json!({"project":project,"id":id,"out":"art.jpg"});
+    let renamed = invoke(&home, "recover", &mismatch, true);
+    assert_eq!(renamed["files"][0]["path"], "art.png");
+    assert!(!home.join("art.jpg").exists());
+    fs::write(home.join("art.png"), b"keep").unwrap();
+    invoke(&home, "recover", &mismatch, false);
+    assert_eq!(fs::read(home.join("art.png")).unwrap(), b"keep");
     invoke(
         &home,
         "recover",

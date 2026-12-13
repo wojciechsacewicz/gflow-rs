@@ -59,7 +59,16 @@ pub fn upload(b: &mut Browser, input: &Value) -> Result<Value> {
         Ok(status)
     };
     flow::save(&dir, &report(UploadState::UploadUncertain)?)?;
-    let media_id = image.send(b, &dir, request.project)?;
+    let media_id = match image.send(b, &dir, request.project) {
+        Ok(id) => id,
+        Err(err) => {
+            let mut receipt = report(UploadState::UploadUncertain)?;
+            receipt["detail"] = json!(format!("{err:#}"));
+            receipt["next"] = json!("inspect_project");
+            flow::save(&dir, &receipt)?;
+            return Err(crate::diagnostics::JobReport(receipt).into());
+        }
+    };
     let result = report(UploadState::Uploaded { media_id })?;
     flow::save(&dir, &result)?;
     Ok(result)
@@ -100,7 +109,7 @@ pub fn attach(b: &mut Browser, job: &Job, dir: &Path) -> Result<Value> {
         let request =
             json!({"project":job.project,"frame":frame,"target":target,"previous":previous});
         let ready = picker(b, "open", &request)?;
-        if !frame {
+        if request["target"]["character"].is_string() {
             type_query(b, "@")?;
         }
         let choice = picker(b, "search", &ready)?;

@@ -51,5 +51,6 @@ Keep the original manifest and reference files private and unchanged. Checkpoint
 
 - After an interruption, inspect batch and job status first. To continue, pass the identical manifest to `run` or `start` from the same directory. Completed rows are skipped.
 - A security pause stops submissions across clients. Only the owner can review the warning and clear the pause. The queue never restarts on its own.
+- A row marked `delivery_failed` stops the queue. Use `recover` with that row’s job ID and project. Recovery leaves the checkpoint intact.
 - An interrupted submission can advance only when the claimed job has a matching completed receipt. Partial or uncertain results stop the batch. A blocked pre-submit row never gets replayed. Check Flow before deciding whether to create a new batch for the remaining work.
 - Cancellation is final. If it wins the race with the pre-click checkpoint, no generation click occurs for that row. Uploads and setting changes may already have occurred. If the checkpoint wins, `cancel_requested` protects later rows while the active result settles.

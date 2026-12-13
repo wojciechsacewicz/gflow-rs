@@ -11,7 +11,8 @@ const main = document.querySelector('main')
 function resetPage(){
   window.committed=0
   window.chosen=null
-  main.innerHTML='<flow-prompt-box><button class="empty-chip">1</button><button class="empty-chip">2</button><div contenteditable="true">Text</div></flow-prompt-box>'
+  main.innerHTML='<flow-prompt-box><button class="add-menu-trigger">+</button><button class="empty-chip">1</button><button class="empty-chip">2</button><div contenteditable="true">Text</div></flow-prompt-box>'
+  main.querySelector('.add-menu-trigger').onclick=()=>openPicker(false)
   main.querySelector('.empty-chip').onclick=()=>openPicker(true)
   main.querySelector('div').onkeydown=event=>{
     if(event.key==='@'){event.preventDefault();openPicker(false)}
@@ -42,7 +43,8 @@ function openPicker(frame){
   function commit(name){
     window.committed++
     window.chosen=name
-    if(frame)main.querySelector('.empty-chip').outerHTML='<button class="chip-container"><img src="/asb/'+name+'" width="32" height="32"></button>'
+    if(!frame&&input.value!=='Harper')main.querySelector('flow-prompt-box').insertAdjacentHTML('afterbegin','<button class="chip-container"><img src="/asb/'+name+'" width="32" height="32"></button>')
+    else if(frame)main.querySelector('.empty-chip').outerHTML='<button class="chip-container"><img src="/asb/'+name+'" width="32" height="32"></button>'
     else {
       const character=input.value==='Harper'&&name==='wrong'
       main.querySelector('div').insertAdjacentHTML('beforeend',character?

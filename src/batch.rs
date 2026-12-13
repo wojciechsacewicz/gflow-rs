@@ -135,6 +135,9 @@ impl Manifest {
             Ok(())
         })?;
         match self.queue.state {
+            Phase::DeliveryFailed => {
+                return Err(self.queue.stop("recover the failed row by job id"));
+            }
             Phase::Blocked | Phase::CancelRequested | Phase::SubmissionUncertain => {
                 return Err(self
                     .queue
@@ -160,10 +163,14 @@ impl Manifest {
         })? {
             let row = &self.queue.jobs[index];
             let result = crate::dispatch::row(&row.mode, self.inputs[index].take(), self.queue.id);
-            let complete = result
-                .as_ref()
-                .is_ok_and(|v| v["state"] == "complete" && v["id"] == row.id.to_string());
-            store.change(&mut self.queue, false, |q| q.settle(complete))?;
+            let receipt = match &result {
+                Ok(value) => Some(value),
+                Err(err) => err.downcast_ref::<diagnostics::JobReport>().map(|r| &r.0),
+            };
+            let complete = store.change(&mut self.queue, false, |q| q.settle_report(receipt))?;
+            if self.queue.state == Phase::DeliveryFailed {
+                return Err(self.queue.stop("recover the failed row by job id"));
+            }
             if self.queue.state == Phase::Cancelled {
                 return Ok(self.queue.report());
             }

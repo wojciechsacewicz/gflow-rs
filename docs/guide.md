@@ -63,7 +63,7 @@ For clients that use an `mcpServers` configuration, add this entry. The client m
 }
 ```
 
-Use `tools/list` for all 20 tools. Single-word commands keep their names. Pass `mode` to `models`, `options`, `plan` and `check`. Use `project_create` for project creation, `doctor` with `live: true` for online access, and `action` for `upscale`, `design`, `batch` and `clip`. The latter also requires `phase`. Use `batch` with `action: "start"` to keep the connection available for cancellation. Login, worker shutdown and clearing a pause stay in the CLI. Only connect trusted agents. A client with access can submit jobs and upload readable local images.
+Use `tools/list` for all 20 tools. Single-word commands keep their names. Pass `mode` to `models`, `options`, `plan` and `check`. Use `project_create` for project creation, `doctor` with `live: true` for online access (add `project` to inspect controls), and `action` for `upscale`, `design`, `batch` and `clip`. The latter also requires `phase`. Use `batch` with `action: "start"` to keep the connection available for cancellation. Login, worker shutdown and clearing a pause stay in the CLI. Only connect trusted agents. A client with access can submit jobs and upload readable local images.
 
 ## Credit limits
 

@@ -39,6 +39,7 @@ async (op,j) => {
  }
  const byIcon = v => select(()=>one(radios().filter(e=>icon(e,v)),v),v)
  const token = v => select(()=>one(radios().filter(e=>label(e).toLowerCase()===v.toLowerCase()),'setting '+v),'setting '+v)
+ const uploadMenus=()=>all('button.mat-mdc-menu-trigger,button[aria-haspopup=menu]').filter(e=>!e.closest('flow-prompt-box')&&icon(e,'add'))
  const editor = () => one(all('[contenteditable=true]'),'composer')
  const chips = () => all('flow-prompt-box button.chip-container:has(img),.mention-chip')
  const picker = () => one(all('button:not(.aspect-ratio-menu-trigger)',pane()).filter(e=>icon(e,'arrow_drop_down')),'model picker')
@@ -79,9 +80,23 @@ async (op,j) => {
      editor().focus()
      return true
    }
+   if(op==='doctor'){
+     const controls={composer:all('[contenteditable=true]').length===1,settings:all('.settings-trigger-button').length===1,
+       upload:uploadMenus().length===1,ingredients:all('flow-prompt-box button.add-menu-trigger').length===1,
+       submit:all('button').filter(e=>icon(e,'arrow_forward')).length===1}
+     return {controls,ready:Object.values(controls).every(Boolean),submitted:false}
+   }
+   if(op==='uploaded'){
+     return {ids:all('flow-image-tile img[data-media-id]').filter(img=>{
+       const title=img.closest('flow-image-tile').querySelector('flow-tile-hover-footer .footer-title')?.textContent.trim()
+       return title===j.name||title===j.name.split('.')[0]
+     }).map(img=>img.dataset.mediaId)}
+   }
    if(op==='upload'){
-     await click(one(all('button').filter(e=>!e.closest('flow-prompt-box')&&icon(e,'add')),'upload toolbar'))
-     await click(one(all('.cdk-overlay-pane [role=menuitem]').filter(e=>icon(e,'upload')),'upload item'))
+     await click(one(uploadMenus(),'upload toolbar'))
+     const items=()=>all('.cdk-overlay-pane [role=menuitem]').filter(e=>icon(e,'upload'))
+     await wait(()=>items().length,'upload item')
+     await click(one(items(),'upload item'))
      return true
    }
    if(op==='submit'||op==='confirm'){

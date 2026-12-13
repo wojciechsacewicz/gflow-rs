@@ -9,6 +9,7 @@ pub(super) enum Phase {
     Dispatching,
     Submitting,
     SubmissionUncertain,
+    DeliveryFailed,
     CancelRequested,
     Paused,
     Cancelled,
@@ -43,6 +44,7 @@ impl Queue {
             Phase::Dispatching
                 | Phase::Submitting
                 | Phase::SubmissionUncertain
+                | Phase::DeliveryFailed
                 | Phase::CancelRequested
                 | Phase::Blocked
         );
@@ -52,6 +54,7 @@ impl Queue {
                 "complete"
             } else if active && i == self.completed {
                 match self.state {
+                    Phase::DeliveryFailed => "delivery_failed",
                     Phase::Blocked => "blocked",
                     Phase::SubmissionUncertain => "submission_uncertain",
                     Phase::Dispatching => "dispatching",
@@ -80,7 +83,7 @@ impl Queue {
     pub fn cancel(&mut self) {
         use Phase::*;
         self.state = match self.state {
-            Ready | Paused | Dispatching | Blocked => Cancelled,
+            Ready | Paused | Dispatching | Blocked | DeliveryFailed => Cancelled,
             Submitting | SubmissionUncertain => CancelRequested,
             other => other,
         };
@@ -128,6 +131,28 @@ impl Queue {
         Ok(())
     }
 
+    pub fn settle_report(&mut self, report: Option<&Value>) -> Result<bool> {
+        let row = self
+            .jobs
+            .get(self.completed)
+            .context("invalid batch checkpoint")?;
+        let state = report
+            .filter(|v| v["id"] == row.id.to_string())
+            .and_then(|v| v["state"].as_str());
+        if state == Some("delivery_failed")
+            && matches!(
+                self.state,
+                Phase::Submitting | Phase::SubmissionUncertain | Phase::CancelRequested
+            )
+        {
+            self.state = Phase::DeliveryFailed;
+            return Ok(false);
+        }
+        let complete = state == Some("complete");
+        self.settle(complete)?;
+        Ok(complete)
+    }
+
     pub fn resume(&mut self) -> Result<()> {
         match self.state {
             Phase::Dispatching => self.state = Phase::Blocked,
@@ -138,12 +163,15 @@ impl Queue {
                     .context("invalid batch checkpoint")?;
                 check_claim(row.id, Some(self.id))?;
                 let id = row.id.to_string();
-                let complete = crate::run(&["status", &id], Value::Null)
-                    .is_ok_and(|v| v["id"] == id && v["state"] == "complete");
-                self.settle(complete)?;
+                let report = crate::run(&["status", &id], Value::Null);
+                self.settle_report(report.as_ref().ok())?;
             }
             Phase::Paused => self.state = Phase::Ready,
-            Phase::Ready | Phase::Complete | Phase::Cancelled | Phase::Blocked => {}
+            Phase::Ready
+            | Phase::Complete
+            | Phase::Cancelled
+            | Phase::Blocked
+            | Phase::DeliveryFailed => {}
         }
         Ok(())
     }
@@ -167,6 +195,23 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_delivery_stops_the_queue_without_resubmitting() -> Result<()> {
+        let id = Uuid::new_v4();
+        let mut queue = Manifest::parse(json!({
+            "jobs":[{"id":id,"project":Uuid::new_v4(),"mode":"image","prompt":"still life"}],
+            "id":Uuid::new_v4(),"max_credits":0
+        }))?
+        .queue;
+        queue.claim(false)?;
+        queue.before_submit(id)?;
+        assert!(!queue.settle_report(Some(&json!({"state":"delivery_failed","id":id})))?);
+        queue.resume()?;
+        assert_eq!(queue.report()["jobs"][0]["state"], "delivery_failed");
+        assert!(queue.claim(false).is_err());
+        Ok(())
+    }
+
     #[test]
     fn cancellation_is_serialized_with_the_pre_click_checkpoint() -> Result<()> {
         for (committed, interrupted) in [(false, false), (true, false), (true, true)] {
