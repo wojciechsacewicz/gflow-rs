@@ -720,8 +720,7 @@ fn fetch(
     if input["project"].is_null() {
         input["project"] = json!(row.project);
     }
-    if args == ["recover"]
-        && row.count == 1
+    if row.count == 1
         && let Some(file) = out.as_deref().filter(|p| p.is_file())
     {
         ensure!(!file.is_symlink(), "invalid output");
@@ -736,7 +735,22 @@ fn fetch(
             && check_recovery(row.id, g.report.as_ref().unwrap_or(&Value::Null), &delivery).is_ok())
         .then_some(delivery)
     });
+    let security_warning = generation
+        .as_ref()
+        .and_then(|g| g.report.as_ref())
+        .is_some_and(|r| {
+            r["code"] == "flow_security_warning" || r["detail"].as_str().is_some_and(security_stop)
+        });
+    let protect = |mut report: Value| {
+        if security_warning {
+            report["code"] = json!("flow_security_warning");
+            report["next"] = json!("inspect_flow");
+        }
+        report
+    };
     let mut verified = vec![];
+    let mut failure = None;
+    let mut needs_remote = false;
     for asset in &row.items {
         let result = (|| -> Result<Option<Value>> {
             let records = [
@@ -792,6 +806,9 @@ fn fetch(
                 return Err(diagnostics::JobReport(json!({"code":"cache_damaged","id":row.id,"detail":format!("{error:#}"),"next":if expected.is_some(){"recover_with_repair"}else{"inspect_flow"},"retry":false})).into());
             }
             let mut file = {
+                if security_warning || failure.is_some() {
+                    return Ok(None);
+                }
                 let Some(b) = browser.as_deref_mut() else {
                     return Ok(None);
                 };
@@ -848,37 +865,55 @@ fn fetch(
         })();
         match result {
             Ok(Some(file)) => verified.push((file, *asset)),
-            Ok(None) => return Ok(None),
-            Err(error) if !verified.is_empty() && !security_stop(&format!("{error:#}")) => {
-                let missing = row.items[verified.len()..]
-                    .iter()
-                    .map(|a| a.media_id)
-                    .collect::<Vec<_>>();
-                let files = deliver(verified, None)?;
-                let mut report = crate::response(Err(error));
-                if report["code"] == "invalid_request" {
-                    report["code"] = json!("delivery_failed");
-                }
-                if report["next"].is_null() {
-                    report["next"] = json!("recover");
-                }
-                report["id"] = json!(row.id);
-                report["state"] = json!("delivery_failed");
-                report["delivered"] = json!(files.len());
-                report["files"] = json!(files);
-                report["missing_ids"] = json!(missing);
-                report["submitted"] = json!(false);
-                return Err(diagnostics::JobReport(report).into());
+            Ok(None) => needs_remote = true,
+            Err(error) if security_stop(&format!("{error:#}")) => return Err(error),
+            Err(error) => {
+                failure.get_or_insert(error);
             }
-            Err(error) => return Err(error),
         }
     }
+    if needs_remote && failure.is_none() {
+        if !security_warning {
+            return Ok(None);
+        }
+        failure = Some(anyhow::anyhow!("inspect Flow before remote recovery"));
+    }
+    if let Some(error) = failure {
+        if verified.is_empty() && !security_warning {
+            return Err(error);
+        }
+        let missing = row
+            .items
+            .iter()
+            .filter(|asset| {
+                !verified
+                    .iter()
+                    .any(|(_, saved)| saved.media_id == asset.media_id)
+            })
+            .map(|a| a.media_id)
+            .collect::<Vec<_>>();
+        let files = deliver(verified, None)?;
+        let mut report = crate::response(Err(error));
+        if report["code"] == "invalid_request" {
+            report["code"] = json!("delivery_failed");
+        }
+        if report["next"].is_null() {
+            report["next"] = json!("recover");
+        }
+        report["id"] = json!(row.id);
+        report["state"] = json!("delivery_failed");
+        report["delivered"] = json!(files.len());
+        report["files"] = json!(files);
+        report["missing_ids"] = json!(missing);
+        report["submitted"] = json!(false);
+        return Err(diagnostics::JobReport(protect(report)).into());
+    }
     let files = deliver(verified, out.as_deref()).map_err(|error| {
-        if let Some(failure) = error.downcast_ref::<diagnostics::JobReport>() {
-            let mut report = failure.0.clone();
+        if security_warning || error.is::<diagnostics::JobReport>() {
+            let mut report = crate::response(Err(error));
             report["id"] = json!(row.id);
             report["submitted"] = json!(false);
-            return anyhow::Error::from(diagnostics::JobReport(report));
+            return anyhow::Error::from(diagnostics::JobReport(protect(report)));
         }
         error
     })?;
@@ -888,15 +923,10 @@ fn fetch(
     if !damaged.is_empty() {
         result["damaged_jobs"] = json!(damaged);
     }
+    result = protect(result);
     if args == ["recover"]
         && let Some(generation) = generation
     {
-        if generation.report.as_ref().is_some_and(|r| {
-            r["code"] == "flow_security_warning" || r["detail"].as_str().is_some_and(security_stop)
-        }) {
-            result["code"] = json!("flow_security_warning");
-            result["next"] = json!("inspect_flow");
-        }
         if let Some(flag) = generation.warning() {
             result[flag] = json!(true);
             result["generation_state"] = json!("submission_uncertain");

@@ -80,7 +80,7 @@ printf '{"id":"%s","out_dir":"renders"}\\n' "$JOB_ID" | gflow-rs recover
 **Two records tell the story.** The original generation receipt retains the quote and diagnostic evidence. The latest verified delivery records where the files went. A recovery that uses the cache can retain an earlier external path for later repair.
 
 - Check the project, media identity, workflow version, mode and expected result count before advancing a queue. Check known hashes on both download and recovery.
-- Preserve confirmed IDs before reporting a later Flow error. Return already verified files alongside the reason and next action for a failed sibling.
+- Preserve confirmed IDs before reporting a later Flow error. Return every available verified local file even if an earlier result is damaged. Preserve the repair instructions and give security warnings priority.
 - Keep usable library entries visible when a different catalog is damaged. Look for `damaged_jobs` in the response.
 - Repeating a copy to an identical file succeeds. A different file is left untouched. Publication syncs the destination directory on supported systems.
 - If the final generation receipt cannot be saved, a background job attempts a second write under its batch. Both status commands can expose that report. A failure of both storage locations can still leave the outcome uncertain.

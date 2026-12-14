@@ -93,6 +93,7 @@ fn recover_a_real_cached_image_without_a_browser_or_resubmission() {
     );
     let request = json!({"media_id":media_id,"out":"poster.png"});
     let file = invoke(&home, "download", &request, true);
+    invoke(&home, "download", &request, true);
     assert_eq!(file["files"][0]["width"], 320);
     assert_eq!(file["damaged_jobs"], json!([bad]));
     let saved = fs::read(&source).unwrap();
@@ -160,7 +161,20 @@ fn recover_a_real_cached_image_without_a_browser_or_resubmission() {
     assert_eq!(partial["code"], "cache_damaged");
     assert_eq!(partial["next"], "recover_with_repair");
     assert_eq!(partial["files"][0]["media_id"], json!(media_id));
-    assert_eq!(fs::read(&source).unwrap(), fs::read(external).unwrap());
+    assert_eq!(fs::read(&source).unwrap(), fs::read(&external).unwrap());
+    fs::copy(&source, &sibling).unwrap();
+    fs::write(&source, b"broken").unwrap();
+    fs::remove_file(external).unwrap();
+    let partial = invoke(&home, "recover", &cached, false);
+    assert_eq!(partial["files"][0]["media_id"], json!(second));
+    assert_eq!(partial["missing_ids"], json!([media_id]));
+    let mut warning: Value =
+        serde_json::from_slice(&fs::read(dir.join("status.json")).unwrap()).unwrap();
+    warning["code"] = json!("flow_security_warning");
+    fs::write(dir.join("status.json"), warning.to_string()).unwrap();
+    let blocked = invoke(&home, "recover", &cached, false);
+    assert_eq!(blocked["code"], "flow_security_warning");
+    assert_eq!(blocked["next"], "inspect_flow");
     fs::remove_file(dir.join("status.json")).unwrap();
     fs::write(dir.join("media.json"), record.to_string()).unwrap();
     image::RgbImage::new(128, 128).save(&source).unwrap();
