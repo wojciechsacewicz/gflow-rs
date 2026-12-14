@@ -36,6 +36,8 @@ fn clip_jobs_validate_source_and_duration_before_launch() {
         let v = invoke(action, "plan", &input, true);
         assert_eq!(v["media_id"], input["media_id"]);
         assert_eq!(v["submitted"], false);
+        assert_eq!(v["validated"], false);
+        assert_eq!(v["next"], "set_max_credits");
         assert_eq!(
             v["duration"],
             if action == "extend" {

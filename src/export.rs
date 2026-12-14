@@ -91,11 +91,19 @@ impl Request {
         self.mode == Kind::Video && self.resolution.as_deref() == Some("4K")
     }
 
-    fn destination(&self) -> Result<PathBuf> {
-        let id = self.id.context("export requires a unique id UUID")?;
+    fn validate_run(&self) -> Result<()> {
         self.resolution
             .as_ref()
             .context("missing export resolution")?;
+        if let Some(id) = self.id {
+            batch::available(id, None)?;
+        }
+        Ok(())
+    }
+
+    fn destination(&self) -> Result<PathBuf> {
+        let id = self.id.context("export requires a unique id UUID")?;
+        self.validate_run()?;
 
         if self.billed() {
             ensure!(
@@ -103,9 +111,7 @@ impl Request {
                 "credit_guard: 4K video requires a credit limit"
             );
         }
-        let dir = home()?.join(id.to_string());
-        ensure!(!dir.try_exists()?, "duplicate job id, use status");
-        Ok(dir)
+        Ok(home()?.join(id.to_string()))
     }
 
     fn report(&self) -> Value {
@@ -149,20 +155,35 @@ impl Request {
 }
 
 pub fn plan(input: &Value) -> Result<Value> {
-    Ok(Request::parse(input)?.report())
+    let job = Request::parse(input)?;
+    job.validate_run()?;
+    let mut plan = job.report();
+    let mut missing = request::missing(job.mode == Kind::Video);
+    if job.billed() && job.max_credits == 0 {
+        missing.push("max_credits");
+        plan["next"] = json!("set_max_credits");
+    }
+    plan["validated"] = json!(missing.is_empty());
+    plan["missing_requirements"] = json!(missing);
+    plan["requires_live_check"] = json!(true);
+    Ok(plan)
 }
 
-pub fn preflight(input: &Value) -> Result<()> {
-    Request::parse(input)?.destination()?;
+pub fn preflight(input: &Value, submit: bool) -> Result<()> {
+    let job = Request::parse(input)?;
+    if submit {
+        job.destination()?;
+    }
     Ok(())
 }
 
 fn menu(b: &mut Browser, step: &str, spec: &Value) -> Result<Value> {
     let v = b.eval(&format!(
-        "({})({}, {})",
+        "({})({}, {}, {})",
         include_str!("export/menu.js"),
         json!(step),
-        spec
+        spec,
+        include_str!("credits.js")
     ))?;
     if let Some(error) = v["error"].as_str() {
         bail!("Flow stopped: {error}")
@@ -262,7 +283,7 @@ fn deliver(job: &Request, dir: &Path, mut report: Value, file: Value) -> Result<
     if job.out.is_some() {
         report["output_saved"] = json!(false)
     }
-    flow::save(dir, &report)?;
+    flow::save_result(dir, &mut report);
     if let Some(out) = &job.out {
         let path = Path::new(file["path"].as_str().context("missing local export")?);
         let ext = file["ext"].as_str().context("missing export format")?;
@@ -272,9 +293,18 @@ fn deliver(job: &Request, dir: &Path, mut report: Value, file: Value) -> Result<
                 report["files"][0]["local_path"] = json!(path);
                 report["files"][0]["path"] = json!(dest);
             }
-            Err(err) => report["output_error"] = json!(format!("{err:#}")),
+            Err(err) => {
+                report["output_error"] = json!(format!("{err:#}"));
+                report["state"] = json!("delivery_failed");
+                report["code"] = json!("delivery_failed");
+                report["detail"] =
+                    json!("export saved locally, copy the local file to a new destination");
+                report["next"] = json!("copy_local_file");
+                flow::save_result(dir, &mut report);
+                return Err(diagnostics::JobReport(report).into());
+            }
         }
-        flow::save(dir, &report)?;
+        flow::save_result(dir, &mut report);
     }
     Ok(report)
 }
@@ -293,9 +323,8 @@ pub fn run(b: &mut Browser, input: &Value, submit: bool) -> Result<Value> {
     report["credits"] = offer["credits"].clone();
     let mut selection = report.clone();
     selection["detail_path"] = options["detail_path"].clone();
-    crate::platform::directory()
-        .create(&dir)
-        .context("could not reserve export job")?;
+    batch::reserve_dir(job.id.context("missing export id")?, None)?;
+    let _activity = flow::activity(&dir)?;
     report["state"] = json!(Stage::Preparing);
     flow::save(&dir, &report)?;
     let stage = dir.join("incoming");
@@ -310,7 +339,7 @@ pub fn run(b: &mut Browser, input: &Value, submit: bool) -> Result<Value> {
         report.as_object_mut().unwrap().remove("submitted");
         report["state"] = json!(Stage::SubmissionUncertain);
         flow::save(&dir, &report)?;
-        b.begin_capture();
+        b.check_before_submit(job.mode == Kind::Video)?;
         ensure!(
             menu(b, "submit", &selection)? == true,
             "export submission uncertain"
@@ -324,8 +353,8 @@ pub fn run(b: &mut Browser, input: &Value, submit: bool) -> Result<Value> {
             deliver(&job, &dir, report, file)
         }
         Err(e) => {
-            let stopped = diagnostics::stopped(report, json!({"operation":"upscale"}), &e);
-            let _ = flow::save(&dir, &stopped.0);
+            let mut stopped = diagnostics::stopped(report, json!({"operation":"upscale"}), &e);
+            flow::save_result(&dir, &mut stopped.0);
             Err(stopped.into())
         }
     }

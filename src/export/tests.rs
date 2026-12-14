@@ -72,13 +72,23 @@ fn mp4_export_checks_short_side_before_installing() -> Result<()> {
     assert_eq!(saved["width"], 720);
     assert_eq!(saved["height"], 1280);
     fs::write(&dest, b"concurrent writer")?;
-    let result = deliver(&job, &root, job.report(), saved)?;
-    assert_eq!(result["state"], "complete");
+    let result = deliver(&job, &root, job.report(), saved)
+        .unwrap_err()
+        .downcast::<diagnostics::JobReport>()?
+        .0;
+    assert_eq!(result["state"], "delivery_failed");
     assert_eq!(result["output_saved"], false);
     assert!(result["output_error"].is_string());
     assert_eq!(fs::read(dest)?, b"concurrent writer");
     let report: Value = serde_json::from_slice(&fs::read(root.join("status.json"))?)?;
     assert_eq!(report, result);
+    fs::create_dir(root.join("pending"))?;
+    job.out = None;
+    let failed = deliver(&job, &root, job.report(), report["files"][0].clone())?;
+    assert_eq!(failed["files"], report["files"]);
+    assert_eq!(failed["status_write_failed"], true);
+    assert_eq!(failed["submitted"], true);
+    assert_eq!(failed["retry"], false);
     assert!(Path::new(report["files"][0]["path"].as_str().unwrap()).exists());
     fs::remove_dir_all(root)?;
     Ok(())
@@ -166,16 +176,46 @@ fn export_menu_requires_the_exact_enabled_offer_and_same_price() -> Result<()> {
         </button>
         <div id="sizes" hidden onclick="window.clicked=event.target.id">
           <button role="menuitem" id="large">14K</button>
-          <button role="menuitem" id="disabled" aria-disabled="true">1080p</button>
+          <button role="menuitem" id="disabled" aria-disabled="true">Upscaled (1080p)</button>
           <button role="menuitem" id="paid">4K (50)</button>
         </div>"#,
         target.media_id
     );
-    let (mut b, origin) = browser::serve_test_page(page, target.project, browser::Mode::Headed)?;
+    let (mut b, origin) = browser::serve_test_page(page, target.project, browser::Mode::Headless)?;
     let script = include_str!("menu.js").replace("https://flow.google.com", &origin);
-    let js = |step: &str, spec: &Value| format!("({script})({}, {spec})", json!(step));
+    let js = |step: &str, spec: &Value| {
+        format!(
+            "({script})({}, {spec}, {})",
+            json!(step),
+            include_str!("../credits.js")
+        )
+    };
     let options = b.eval(&js("open", &spec))?;
+    assert_eq!(options["offers"][1]["ambiguous"], false);
     assert_eq!(target.offer(&options)?["credits"], 50);
+    for (label, want) in [
+        ("Generating will use 0 credits", 0),
+        ("Uses 20 credits", 20),
+        ("Zużywa 20 kredytów", 20),
+        ("20 credits per generation", 20),
+        ("20 credits per video", 40),
+        ("Cost: 20", 20),
+        ("Costs 20 credits", 20),
+        ("Credits: 20", 20),
+        ("Kosztuje 20 kredytów", 20),
+        ("Free", 0),
+        ("Bezpłatnie", 0),
+        ("10 kredytu", 10),
+    ] {
+        assert_eq!(
+            b.eval(&format!(
+                "({})({},2).credits",
+                include_str!("../credits.js"),
+                json!(label)
+            ))?,
+            want
+        );
+    }
     spec["credits"] = json!(50);
     spec["detail_path"] = options["detail_path"].clone();
     let mut changed = spec.clone();
@@ -194,6 +234,26 @@ fn export_menu_requires_the_exact_enabled_offer_and_same_price() -> Result<()> {
     changed["resolution"] = json!("1080p");
     changed["credits"] = Value::Null;
     assert!(b.eval(&js("submit", &changed))?["error"].is_string());
+    changed = spec.clone();
+    changed["credits"] = Value::Null;
+    for label in [
+        "Paid",
+        "Requires credits",
+        "five credits",
+        "~20 credits",
+        "Free for now",
+    ] {
+        b.eval(&format!(
+            "document.querySelector('#paid').textContent='4K {label}'"
+        ))?;
+        assert!(b.eval(&js("submit", &changed))?["error"].is_string());
+    }
+    for label in ["5%", "−5", "١0", "50%", "50.0", "50 0"] {
+        b.eval(&format!(
+            "document.querySelector('#paid').textContent='4K {label}'"
+        ))?;
+        assert!(b.eval(&js("submit", &spec))?["error"].is_string());
+    }
     b.eval("document.querySelector('#paid').textContent='4K (51)'")?;
     assert!(b.eval(&js("submit", &spec))?["error"].is_string());
     assert_eq!(b.eval("window.clicked||null")?, Value::Null);

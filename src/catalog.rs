@@ -7,7 +7,8 @@ pub(crate) mod attribution;
 mod output;
 mod remote;
 pub use output::{
-    check_destination, deliver, delivery, directory_target, output_parent, prepare_output, publish,
+    check_destination, deliver, delivery, directory_target, image_targets, output_parent,
+    preflight_output, publish,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -64,6 +65,75 @@ impl Record {
                             .any(|a| a.media_id == asset.media_id)),
             "invalid media catalog"
         );
+        Ok(())
+    }
+
+    fn check_evidence(&self, report: &Value) -> Result<()> {
+        for (key, expected) in [
+            ("project", json!(self.project)),
+            ("mode", json!(self.mode)),
+            ("aspect", json!(self.aspect)),
+            ("count", json!(self.count)),
+            ("requested", json!(self.count)),
+        ] {
+            ensure!(
+                report.get(key).is_none_or(|value| *value == expected),
+                "media catalog conflicts with generation {key}"
+            );
+        }
+        let matches = |v: &Value| {
+            self.items.iter().any(|a| {
+                v["media_id"] == json!(a.media_id)
+                    && v.get("workflow_id")
+                        .is_none_or(|w| *w == json!(a.workflow_id))
+            })
+        };
+        if report.get("media_id").is_some() || report.get("workflow_id").is_some() {
+            ensure!(
+                self.items.len() == 1 && matches(report),
+                "media catalog conflicts with clip identity"
+            );
+        }
+        for source in [report, &report["diagnostics"]] {
+            if let Some(ids) = source.get("media_ids") {
+                let mut ids = serde_json::from_value::<Vec<Uuid>>(ids.clone())?;
+                ids.sort_unstable();
+                let mut expected = self.items.iter().map(|a| a.media_id).collect::<Vec<_>>();
+                expected.sort_unstable();
+                ensure!(
+                    ids == expected,
+                    "media catalog conflicts with generation IDs"
+                );
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        if let Some(files) = report.get("files") {
+            let files = files.as_array().context("invalid result files")?;
+            ensure!(
+                files.len() <= self.items.len()
+                    && (report["state"] != "complete" || files.len() == usize::from(self.count))
+                    && (report["state"] != "partial" || files.len() < usize::from(self.count)),
+                "media catalog conflicts with result count"
+            );
+            for file in files {
+                if file.get("media_id").is_some() || file.get("workflow_id").is_some() {
+                    ensure!(
+                        matches(file)
+                            && file["media_id"].as_str().is_some_and(|id| seen.insert(id)),
+                        "media catalog conflicts with saved file"
+                    );
+                }
+            }
+        }
+        if let Some(missing) = report.get("missing_ids") {
+            for id in missing.as_array().context("invalid missing IDs")? {
+                ensure!(
+                    self.items.iter().any(|a| *id == json!(a.media_id))
+                        && id.as_str().is_some_and(|id| seen.insert(id)),
+                    "media catalog conflicts with missing IDs"
+                );
+            }
+        }
         Ok(())
     }
 
@@ -163,7 +233,7 @@ fn save(dir: &Path, row: &Record) -> Result<()> {
     })();
     let _ = fs::remove_file(temp);
     commit?;
-    crate::platform::sync_dir(dir)?;
+    crate::platform::sync_dir(dir).context("media catalog published but durability uncertain")?;
     Ok(())
 }
 
@@ -175,7 +245,7 @@ struct Library {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Download {
-    project: Uuid,
+    project: Option<Uuid>,
     media_id: Uuid,
     mode: Option<Kind>,
     aspect: Option<String>,
@@ -184,12 +254,14 @@ struct Download {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recover {
-    project: Uuid,
+    #[serde(default)]
+    repair: bool,
+    project: Option<Uuid>,
     id: Uuid,
     out: Option<PathBuf>,
 }
 
-fn jobs(project: Option<Uuid>) -> Result<Vec<Record>> {
+fn jobs(project: Option<Uuid>, damaged: &mut Vec<Uuid>) -> Result<Vec<Record>> {
     let mut rows = Vec::new();
     for entry in fs::read_dir(home()?)? {
         let entry = entry?;
@@ -199,7 +271,10 @@ fn jobs(project: Option<Uuid>) -> Result<Vec<Record>> {
         if !entry.file_type()?.is_dir() || !entry.path().join("media.json").try_exists()? {
             continue;
         }
-        let row = read_record(id)?;
+        let Ok(row) = read_record(id) else {
+            damaged.push(id);
+            continue;
+        };
         if project.is_none_or(|p| p == row.project) {
             rows.push(row)
         }
@@ -241,19 +316,31 @@ fn library(input: &Value) -> Result<Value> {
         serde_json::from_value(input.clone())?
     };
     let mut items = vec![];
-    for row in jobs(query.project)? {
+    let mut damaged = Vec::new();
+    for row in jobs(query.project, &mut damaged)? {
         let dir = home()?.join(row.id.to_string());
         for asset in row.items {
-            let path = cached(&dir, asset, row.mode)?;
+            let Ok(path) = cached(&dir, asset, row.mode) else {
+                if damaged.last() != Some(&row.id) {
+                    damaged.push(row.id);
+                }
+                continue;
+            };
             items.push(json!({"id":row.id,"project":row.project,"mode":row.mode,"aspect":row.aspect,"media_id":asset.media_id,"workflow_id":asset.workflow_id,"path":path}));
         }
     }
-    Ok(json!({"items":items}))
+    let mut report = json!({"items":items,"paths_verified":false});
+    if !damaged.is_empty() {
+        report["damaged_jobs"] = json!(damaged);
+    }
+    Ok(report)
 }
 
 struct Fetch {
     dir: PathBuf,
     record: Record,
+    repair: bool,
+    damaged: Vec<Uuid>,
     out: Option<PathBuf>,
 }
 
@@ -262,22 +349,38 @@ fn request(args: &[&str], input: &Value) -> Result<Fetch> {
         ["recover"] => {
             let query: Recover = serde_json::from_value(input.clone())?;
             let row = read_record(query.id)?;
-            ensure!(query.project == row.project, "wrong project for job");
+            batch::check_media(
+                row.id,
+                if row.mode.is_video() {
+                    "video"
+                } else {
+                    "image"
+                },
+                row.project,
+                row.count,
+            )?;
+            ensure!(
+                query.project.is_none_or(|p| p == row.project),
+                "wrong project for job"
+            );
 
             Ok(Fetch {
                 dir: home()?.join(row.id.to_string()),
                 record: row,
+                repair: query.repair,
+                damaged: vec![],
                 out: query.out,
             })
         }
         ["download"] => {
             let query: Download = serde_json::from_value(input.clone())?;
             ensure!(
-                !query.project.is_nil() && !query.media_id.is_nil(),
+                query.project.is_none_or(|p| !p.is_nil()) && !query.media_id.is_nil(),
                 "invalid media request"
             );
 
-            let mut rows = jobs(Some(query.project))?
+            let mut damaged = Vec::new();
+            let mut rows = jobs(query.project, &mut damaged)?
                 .into_iter()
                 .filter_map(|mut row| {
                     row.items.retain(|i| i.media_id == query.media_id);
@@ -287,7 +390,7 @@ fn request(args: &[&str], input: &Value) -> Result<Fetch> {
             if let Some(row) = rows.next() {
                 ensure!(
                     rows.next().is_none(),
-                    "multiple versions, use recover with a job ID"
+                    "multiple versions or projects, specify project or use recover with a job ID"
                 );
                 ensure!(
                     query.mode.is_none_or(|m| m == row.mode)
@@ -297,9 +400,14 @@ fn request(args: &[&str], input: &Value) -> Result<Fetch> {
                 return Ok(Fetch {
                     dir: home()?.join(row.id.to_string()),
                     record: row,
+                    repair: false,
+                    damaged,
                     out: query.out,
                 });
             }
+            let project = query
+                .project
+                .context("uncatalogued media requires project")?;
             let mode = query
                 .mode
                 .context("uncatalogued media requires mode and aspect")?;
@@ -310,7 +418,7 @@ fn request(args: &[&str], input: &Value) -> Result<Fetch> {
             let mut dir = home()?;
             for component in [
                 "downloads".to_owned(),
-                query.project.to_string(),
+                project.to_string(),
                 query.media_id.to_string(),
             ] {
                 dir.push(component);
@@ -322,7 +430,7 @@ fn request(args: &[&str], input: &Value) -> Result<Fetch> {
             }
             let record = Record {
                 id: Uuid::nil(),
-                project: query.project,
+                project,
                 mode,
                 aspect,
                 count: 1,
@@ -335,6 +443,8 @@ fn request(args: &[&str], input: &Value) -> Result<Fetch> {
             Ok(Fetch {
                 dir,
                 record,
+                repair: false,
+                damaged,
                 out: query.out,
             })
         }
@@ -342,56 +452,552 @@ fn request(args: &[&str], input: &Value) -> Result<Fetch> {
     }
 }
 
-fn fetch(args: &[&str], input: &Value, mut browser: Option<&mut Browser>) -> Result<Option<Value>> {
+fn validated_cache(id: Uuid, file: &Value, export: bool) -> Result<PathBuf> {
+    let dir = home()?.join(id.to_string());
+    let source = if export {
+        let ext = file["ext"].as_str().context("missing export format")?;
+        ensure!(
+            matches!(ext, "mp4" | "png" | "jpg" | "webp"),
+            "invalid format"
+        );
+        dir.join(format!("export.{ext}"))
+    } else {
+        let row = read_record(id)?;
+        let asset = row
+            .items
+            .iter()
+            .find(|a| {
+                file["media_id"] == json!(a.media_id) && file["workflow_id"] == json!(a.workflow_id)
+            })
+            .context("unknown asset")?;
+        cached(&dir, *asset, row.mode)?.context("missing cached result")?
+    };
+    ensure!(source.symlink_metadata()?.is_file(), "invalid cache");
+    if let Some(expected) = file["sha256"].as_str() {
+        ensure!(media::digest(&source)? == expected, "cached result changed");
+    } else {
+        let actual = media::inspect(
+            &source,
+            "",
+            source.extension().is_some_and(|ext| ext == "mp4"),
+        )?;
+        ensure!(
+            actual["width"] == file["width"] && actual["height"] == file["height"],
+            "cached dimensions changed"
+        );
+    }
+    Ok(source)
+}
+
+pub fn check_paths(id: Uuid, report: &mut Value) {
+    let export = report["operation"] == "upscale";
+    let mut missing = false;
+    if let Some(files) = report["files"].as_array_mut() {
+        for file in files.iter_mut().filter(|v| v.is_object()) {
+            let dest = file["path"].as_str().map(Path::new);
+            if let Some(path) = dest
+                && let Some(expected) = file["sha256"].as_str()
+                && path.symlink_metadata().is_ok_and(|m| m.is_file())
+                && media::digest(path).is_ok_and(|hash| hash == expected)
+            {
+                continue;
+            }
+            let external = file["external_path"].as_str().map(Path::new).filter(|p| {
+                p.is_absolute()
+                    && p.symlink_metadata().is_ok_and(|m| m.is_file())
+                    && file["sha256"].as_str().is_some_and(|expected| {
+                        media::digest(p).is_ok_and(|actual| actual == expected)
+                    })
+            });
+            let fallback = validated_cache(id, file, export).ok();
+            if file["sha256"].is_null()
+                && let (Some(path), Some(source)) = (dest, &fallback)
+                && output::verify_copy(source, path).is_ok()
+            {
+                continue;
+            }
+            missing = true;
+            let external = external.map(Path::to_owned);
+            file["original_path"] = file["path"].take();
+            if let Some(copy) = external {
+                file["path"] = json!(copy);
+                file["source"] = json!("external");
+                continue;
+            }
+            file["path"] = json!(fallback);
+            if fallback.is_some() {
+                file["source"] = json!("cache");
+            }
+        }
+    }
+    if missing {
+        report["delivery_unavailable"] = json!(true);
+        report["warning"] =
+            json!("saved output missing or changed, check files for verified copies");
+        if report["code"] != "flow_security_warning" {
+            report["next"] = json!(if export {
+                "inspect_local_export"
+            } else {
+                "recover"
+            });
+        }
+        report["retry"] = json!(false);
+    }
+}
+
+pub fn check_recovery(id: Uuid, original: &Value, delivery: &Value) -> Result<()> {
+    let row = read_record(id)?;
+    row.check_evidence(original)?;
+    row.check_evidence(delivery)?;
+    let files = delivery["files"]
+        .as_array()
+        .context("missing delivery files")?;
+    ensure!(
+        delivery["id"] == json!(id)
+            && delivery["project"] == json!(row.project)
+            && delivery["recovered"] == true
+            && files.len() == row.items.len()
+            && delivery["state"] == json!(self::delivery(files.len(), row.count))
+            && files.iter().all(|f| f["media_id"].is_string()
+                && f["path"].is_string()
+                && row.items.iter().any(|a| f["media_id"] == json!(a.media_id)
+                    && f["workflow_id"] == json!(a.workflow_id))),
+        "invalid delivery receipt"
+    );
+    Ok(())
+}
+
+pub fn verify_delivery(
+    id: Uuid,
+    report: &Value,
+    mode: &str,
+    project: Option<Uuid>,
+    count: Option<u8>,
+) -> Result<()> {
+    let row = read_record(id)?;
+    row.check_evidence(report.get("generation").unwrap_or(report))?;
+    let dir = home()?.join(id.to_string());
+    let files = report["files"]
+        .as_array()
+        .context("missing delivery files")?;
+    ensure!(
+        report["id"] == id.to_string()
+            && json!(row.mode) == mode
+            && project.is_none_or(|p| row.project == p)
+            && count.is_none_or(|n| n == row.count)
+            && report["project"] == row.project.to_string()
+            && !files.is_empty()
+            && ((report["state"] == "partial" && files.len() < usize::from(row.count))
+                || (report["state"] == "complete" && files.len() == usize::from(row.count))),
+        "delivery does not match batch row"
+    );
+    let mut seen = std::collections::HashSet::new();
+    for file in files {
+        let asset = row
+            .items
+            .iter()
+            .find(|asset| {
+                file["media_id"] == asset.media_id.to_string()
+                    && file["workflow_id"] == json!(asset.workflow_id)
+            })
+            .context("unrelated delivery result")?;
+        ensure!(seen.insert(asset.media_id), "duplicate delivery result");
+        let source = cached(&dir, *asset, row.mode)?.context("missing cached delivery result")?;
+        if let Some(expected) = file["sha256"].as_str() {
+            ensure!(media::digest(&source)? == expected, "cached result changed");
+        } else {
+            media::inspect(&source, &row.aspect, row.mode.is_video())?;
+        }
+        let path = Path::new(file["path"].as_str().context("missing file path")?);
+        if source != path {
+            output::verify_copy(&source, path)?;
+        }
+    }
+    Ok(())
+}
+
+fn restore_copy(dir: &Path, row: &Record, asset: Asset, files: &[&Value]) -> Result<Option<Value>> {
+    for file in files {
+        let (Some(expected), Some(path)) = (
+            file["sha256"].as_str(),
+            file["external_path"].as_str().or(file["path"].as_str()),
+        ) else {
+            continue;
+        };
+        let path = Path::new(path);
+        if !path.is_absolute()
+            || path.parent() == Some(dir)
+            || !path
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && asset.bytes.is_none_or(|n| m.len() == n))
+        {
+            continue;
+        }
+        let tmp = dir.join(format!("{}.part", Uuid::new_v4()));
+        let result = (|| -> Result<Option<Value>> {
+            let mut input = platform::file().read(true).open(path)?;
+            let mut output = platform::file().write(true).create_new(true).open(&tmp)?;
+            io::copy(&mut input, &mut output)?;
+            output.sync_all()?;
+            drop(output);
+            if media::digest(&tmp)? != expected {
+                return Ok(None);
+            }
+            let mut checked = media::inspect(&tmp, &row.aspect, row.mode.is_video())?;
+            ensure!(checked["sha256"] == expected, "restored file changed");
+            let dest = dir.join(format!(
+                "{}.{}",
+                asset.media_id,
+                checked["ext"].as_str().context("missing format")?
+            ));
+            if let Some(old) = cached(
+                dir,
+                Asset {
+                    bytes: None,
+                    ..asset
+                },
+                row.mode,
+            )? {
+                ensure!(old == dest, "conflicting cached format");
+            }
+            fs::rename(&tmp, &dest)?;
+            platform::sync_dir(dir)?;
+            checked["path"] = json!(dest);
+            Ok(Some(checked))
+        })();
+        let _ = fs::remove_file(tmp);
+        if let Some(checked) = result? {
+            return Ok(Some(checked));
+        }
+    }
+    Ok(None)
+}
+
+fn fetch(
+    args: &[&str],
+    input: &mut Value,
+    mut browser: Option<&mut Browser>,
+) -> Result<Option<Value>> {
+    let recovery = if args == ["recover"] {
+        let id: Uuid = serde_json::from_value(input["id"].clone())?;
+        let dir = home()?.join(id.to_string());
+        ensure!(dir.is_dir(), "job not found, check the recovery ID");
+        let file = platform::file()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(dir.join("active"))?;
+        if let Err(error) = file.try_lock() {
+            if matches!(error, fs::TryLockError::WouldBlock) {
+                return Err(diagnostics::JobReport(json!({"id":id,"code":"job_active","active":true,"next":"wait","detail":"job still active, wait before recovery"})).into());
+            }
+            return Err(error.into());
+        }
+        Some(file)
+    } else {
+        None
+    };
     let Fetch {
         dir,
         record: row,
+        repair,
+        damaged,
         out,
     } = request(args, input)?;
-    check_destination(out.as_deref(), row.count, row.mode.is_video())?;
+    let generation = if !row.id.is_nil() {
+        let generation = batch::Generation::read(&dir, row.id)?;
+        if let Some(report) = &generation.report {
+            if args == ["recover"] {
+                row.check_evidence(report)?;
+            } else {
+                read_record(row.id)?.check_evidence(report)?;
+            }
+        }
+        Some(generation)
+    } else {
+        None
+    };
+    if input["project"].is_null() {
+        input["project"] = json!(row.project);
+    }
+    if args == ["recover"]
+        && row.count == 1
+        && let Some(file) = out.as_deref().filter(|p| p.is_file())
+    {
+        ensure!(!file.is_symlink(), "invalid output");
+        output_parent(file)?;
+    } else {
+        output::check_copy(out.as_deref(), row.count, row.mode.is_video())?;
+    }
+    let prior = generation.as_ref().and_then(|g| {
+        let bytes = fs::read(dir.join("delivery/status.json")).ok()?;
+        let delivery = serde_json::from_slice::<Value>(&bytes).ok()?;
+        ((g.warning().is_some() || delivery.get("generation_digest") == Some(&g.digest))
+            && check_recovery(row.id, g.report.as_ref().unwrap_or(&Value::Null), &delivery).is_ok())
+        .then_some(delivery)
+    });
     let mut verified = vec![];
     for asset in &row.items {
-        let file = if let Some(source) = cached(&dir, *asset, row.mode)? {
-            let mut checked = media::inspect(&source, &row.aspect, row.mode.is_video())?;
+        let result = (|| -> Result<Option<Value>> {
+            let records = [
+                generation.as_ref().and_then(|g| g.report.as_ref()),
+                prior.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(|r| {
+                r["files"]
+                    .as_array()?
+                    .iter()
+                    .find(|f| f["media_id"] == json!(asset.media_id) && f["sha256"].is_string())
+            })
+            .collect::<Vec<_>>();
+            let expected = records.first().map(|f| &f["sha256"]);
             ensure!(
-                source.extension().and_then(|v| v.to_str()) == checked["ext"].as_str(),
-                "cached format mismatch"
+                records.iter().all(|f| Some(&f["sha256"]) == expected),
+                "conflicting recorded hashes"
             );
-            checked["path"] = json!(source);
-            checked
-        } else {
-            let Some(b) = browser.as_deref_mut() else {
-                return Ok(None);
+            let local = cached(&dir, *asset, row.mode).and_then(|path| {
+                path.map(|source| -> Result<Value> {
+                    let mut checked = match records.first().map(|r| (r["ext"].as_str(),r["width"].as_u64(),r["height"].as_u64())) {
+                        Some((Some(ext),Some(width),Some(height))) => {
+                            media::validate_dimensions(width,height,&row.aspect)?;
+                            json!({"width":width,"height":height,"ext":ext,"sha256":media::digest(&source)?})
+                        }
+                        _ => media::inspect(&source, &row.aspect, row.mode.is_video())?,
+                    };
+                    ensure!(
+                        source.extension().and_then(|v| v.to_str()) == checked["ext"].as_str(),
+                        "cached format mismatch"
+                    );
+                    ensure!(
+                        expected.is_none_or(|hash| checked["sha256"] == *hash),
+                        "media bytes differ from recorded result"
+                    );
+                    checked["path"] = json!(source);
+                    Ok(checked)
+                })
+                .transpose()
+            });
+            if let Ok(Some(file)) = local {
+                return Ok(Some(file));
+            }
+            if recovery.is_some()
+                && let Some(file) = restore_copy(&dir, &row, *asset, &records)?
+            {
+                return Ok(Some(file));
+            }
+            let repair = local.is_err() && recovery.is_some() && repair && expected.is_some();
+            if !repair && let Err(error) = local {
+                return Err(diagnostics::JobReport(json!({"code":"cache_damaged","id":row.id,"detail":format!("{error:#}"),"next":if expected.is_some(){"recover_with_repair"}else{"inspect_flow"},"retry":false})).into());
+            }
+            let mut file = {
+                let Some(b) = browser.as_deref_mut() else {
+                    return Ok(None);
+                };
+                ensure!(b.project == Some(row.project), "project mismatch");
+                let source = remote::locate(b, &row, *asset)?;
+                fs::create_dir_all(&dir)?;
+                media::save_result(
+                    b,
+                    &source.url,
+                    &dir.join(format!(
+                        "{}.part",
+                        if repair {
+                            Uuid::new_v4()
+                        } else {
+                            asset.media_id
+                        }
+                    )),
+                    &row.aspect,
+                    row.mode.is_video(),
+                    source.bytes,
+                )?
             };
-            ensure!(b.project == Some(row.project), "project mismatch");
-            let source = remote::locate(b, &row, *asset)?;
-            fs::create_dir_all(&dir)?;
-            media::save_result(
-                b,
-                &source.url,
-                &dir.join(format!("{}.part", asset.media_id)),
-                &row.aspect,
-                row.mode.is_video(),
-                source.bytes,
-            )?
-        };
-        verified.push((file, *asset))
+            let temp = PathBuf::from(file["path"].as_str().context("missing downloaded path")?);
+            let accepted = (|| -> Result<()> {
+                ensure!(
+                    expected.is_none_or(|hash| file["sha256"] == *hash),
+                    "media bytes differ from recorded result"
+                );
+                if repair {
+                    let old = cached(
+                        &dir,
+                        Asset {
+                            bytes: None,
+                            ..*asset
+                        },
+                        row.mode,
+                    )?
+                    .context("missing damaged file")?;
+                    ensure!(
+                        old.extension() == temp.extension(),
+                        "conflicting cached format"
+                    );
+                    fs::rename(&temp, &old)?;
+                    platform::sync_dir(&dir)?;
+                    file["path"] = json!(old);
+                }
+                Ok(())
+            })();
+            if accepted.is_err() {
+                let _ = fs::remove_file(temp);
+            }
+            accepted?;
+            Ok(Some(file))
+        })();
+        match result {
+            Ok(Some(file)) => verified.push((file, *asset)),
+            Ok(None) => return Ok(None),
+            Err(error) if !verified.is_empty() && !security_stop(&format!("{error:#}")) => {
+                let missing = row.items[verified.len()..]
+                    .iter()
+                    .map(|a| a.media_id)
+                    .collect::<Vec<_>>();
+                let files = deliver(verified, None)?;
+                let mut report = crate::response(Err(error));
+                if report["code"] == "invalid_request" {
+                    report["code"] = json!("delivery_failed");
+                }
+                if report["next"].is_null() {
+                    report["next"] = json!("recover");
+                }
+                report["id"] = json!(row.id);
+                report["state"] = json!("delivery_failed");
+                report["delivered"] = json!(files.len());
+                report["files"] = json!(files);
+                report["missing_ids"] = json!(missing);
+                report["submitted"] = json!(false);
+                return Err(diagnostics::JobReport(report).into());
+            }
+            Err(error) => return Err(error),
+        }
     }
-    let files = deliver(verified, out.as_deref())?;
+    let files = deliver(verified, out.as_deref()).map_err(|error| {
+        if let Some(failure) = error.downcast_ref::<diagnostics::JobReport>() {
+            let mut report = failure.0.clone();
+            report["id"] = json!(row.id);
+            report["submitted"] = json!(false);
+            return anyhow::Error::from(diagnostics::JobReport(report));
+        }
+        error
+    })?;
     let state = delivery(files.len(), row.count);
-    Ok(Some(
-        json!({"project":row.project,"state":state,"files":files,"submitted":false,"retry":false}),
-    ))
+    let mut result =
+        json!({"project":row.project,"state":state,"files":files,"submitted":false,"retry":false});
+    if !damaged.is_empty() {
+        result["damaged_jobs"] = json!(damaged);
+    }
+    if args == ["recover"]
+        && let Some(generation) = generation
+    {
+        if generation.report.as_ref().is_some_and(|r| {
+            r["code"] == "flow_security_warning" || r["detail"].as_str().is_some_and(security_stop)
+        }) {
+            result["code"] = json!("flow_security_warning");
+            result["next"] = json!("inspect_flow");
+        }
+        if let Some(flag) = generation.warning() {
+            result[flag] = json!(true);
+            result["generation_state"] = json!("submission_uncertain");
+        }
+        result["id"] = json!(row.id);
+        result_counts(&mut result, row.count);
+        if matches!(result["state"].as_str(), Some("complete" | "partial")) {
+            let saved = (|| -> Result<()> {
+                let folder = dir.join("delivery");
+                platform::directory().recursive(true).create(&folder)?;
+                let mut receipt = result.clone();
+                for file in receipt["files"].as_array_mut().unwrap() {
+                    let path = Path::new(file["path"].as_str().context("missing delivered path")?);
+                    let path = path.canonicalize()?;
+                    if out.is_none()
+                        && let Some(saved) = prior
+                            .iter()
+                            .chain(generation.report.iter())
+                            .filter_map(|r| r["files"].as_array())
+                            .flatten()
+                            .filter(|f| {
+                                f["media_id"] == file["media_id"] && f["sha256"] == file["sha256"]
+                            })
+                            .flat_map(|f| [f["external_path"].as_str(), f["path"].as_str()])
+                            .flatten()
+                            .find(|p| {
+                                Path::new(p).is_absolute()
+                                    && Path::new(p) != path
+                                    && Path::new(p).is_file()
+                            })
+                    {
+                        file["external_path"] = json!(saved);
+                    }
+                    file["path"] = json!(path);
+                }
+                receipt["recovered"] = json!(true);
+                receipt["generation_digest"] = generation.digest;
+                flow::save(&folder, &receipt)
+            })();
+            drop(recovery);
+            if saved.is_err() || batch::recovered(row.id).is_err() {
+                result["status_write_failed"] = json!(true);
+            }
+        }
+    }
+    Ok(Some(result))
 }
 
-pub fn local(args: &[&str], input: &Value) -> Result<Option<Value>> {
+pub fn classify_partial(report: &mut Value, items: &[Asset]) {
+    if report["state"] != "partial" {
+        return;
+    }
+    let files = report["files"].as_array();
+    let missing = items
+        .iter()
+        .filter(|a| {
+            !files.is_some_and(|files| {
+                files
+                    .iter()
+                    .any(|file| file["media_id"] == json!(a.media_id))
+            })
+        })
+        .map(|a| a.media_id)
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        report["delivered"] = json!(files.map_or(0, Vec::len));
+        report["state"] = json!("delivery_failed");
+        report["code"] = json!("delivery_failed");
+        report["next"] = json!("recover");
+        report["missing_ids"] = json!(missing);
+        report["detail"] = json!("known results still need downloading, recover by job ID");
+    }
+}
+
+pub fn reconcile_partial(id: Uuid, report: &mut Value) -> Result<()> {
+    let row = read_record(id)?;
+    row.check_evidence(report)?;
+    classify_partial(report, &row.items);
+    Ok(())
+}
+
+pub fn result_counts(report: &mut Value, count: u8) {
+    if report["state"] == "partial" {
+        let delivered = report["files"].as_array().map_or(0, Vec::len);
+        report["requested"] = json!(count);
+        report["delivered"] = json!(delivered);
+        report["missing"] = json!(usize::from(count).saturating_sub(delivered));
+        if report["code"] != "flow_security_warning" {
+            report["code"] = json!("partial");
+        }
+    }
+}
+
+pub fn local(args: &[&str], input: &mut Value) -> Result<Option<Value>> {
     if args == ["library"] {
         return library(input).map(Some);
     }
     fetch(args, input, None)
 }
 
-pub fn remote(b: &mut Browser, args: &[&str], input: &Value) -> Result<Value> {
+pub fn remote(b: &mut Browser, args: &[&str], input: &mut Value) -> Result<Value> {
     fetch(args, input, Some(b))?.context("no media response")
 }
 
@@ -416,23 +1022,4 @@ fn clip_evidence_can_only_add_details_to_the_same_version() -> Result<()> {
     assert_eq!(fs::read(dir.join("media.json"))?, original);
     fs::remove_dir_all(&dir)?;
     Ok(())
-}
-
-pub fn infer_project(action: &str, input: &Value) -> Result<Uuid> {
-    if action == "recover" {
-        return Ok(read_record(serde_json::from_value(input["id"].clone())?)?.project);
-    }
-    let id: Uuid = serde_json::from_value(input["media_id"].clone())?;
-    let mut matches = jobs(None)?
-        .into_iter()
-        .filter(|row| row.items.iter().any(|a| a.media_id == id));
-    let project = matches
-        .next()
-        .context("uncatalogued media requires project")?
-        .project;
-    ensure!(
-        matches.all(|row| row.project == project),
-        "multiple projects, specify project"
-    );
-    Ok(project)
 }

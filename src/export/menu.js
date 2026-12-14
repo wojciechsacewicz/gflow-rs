@@ -1,4 +1,4 @@
-async (operation, job) => {
+async (operation, job, parseCredits) => {
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
   const fail = error => { throw {error} }
   const visible = el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden'
@@ -43,11 +43,8 @@ async (operation, job) => {
     if(scales.length!==1)fail('ambiguous resolution')
     const token=scales[0][0].toLowerCase()
     const resolution=token==='2160p'?'4K':token.endsWith('k')?token.toUpperCase():token
-    const rest=label.replace(units,' ').trim()
-    const digits=rest.match(/[0-9]+/g)||[]
-    const invalid=/[+−.,-]\s*\d|\d\s*%/.test(rest)||/\p{Nd}/u.test(rest.replace(/[0-9]/g,''))
-    const credits=!invalid&&digits.length===1?Number(digits[0]):null
-    return {resolution, enabled:!disabled(el),credits,ambiguous:invalid||digits.length>1}
+    const rest=label.replace(units,' ').trim().replace(/^(?:original size|upscaled(?:\s*\(\s*\))?)$/i,'')
+    return {resolution, enabled:!disabled(el),...parseCredits(rest)}
   }
   const read = () => items().map(el=>({el,offer:row(el)})).filter(r=>r.offer)
   try {

@@ -31,11 +31,17 @@ fn validate_bindings_without_a_worker() {
     assert_eq!(plan["refs"], 2, "{plan}");
     assert_eq!(plan["submitted"], false);
     job["frame_ids"] = json!([reference]);
-    assert_eq!(request(&root, &["plan", "video"], &job)["code"], "refused");
+    assert_eq!(
+        request(&root, &["plan", "video"], &job)["code"],
+        "invalid_request"
+    );
     job.as_object_mut().unwrap().remove("ref_ids");
     job.as_object_mut().unwrap().remove("characters");
     assert_eq!(request(&root, &["plan", "video"], &job)["frames"], 1);
-    assert_eq!(request(&root, &["plan", "image"], &job)["code"], "refused");
+    assert_eq!(
+        request(&root, &["plan", "image"], &job)["code"],
+        "invalid_request"
+    );
     assert!(!state.join("worker.sock").exists());
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -137,7 +143,11 @@ fn discovery_exposes_the_public_job_contract_only() {
     assert_eq!(&tools["check"]["properties"], job);
     assert_eq!(
         &tools["batch"]["properties"]["jobs"]["items"]["properties"],
-        job
+        &{
+            let mut row = job.clone();
+            row.as_object_mut().unwrap().remove("wait");
+            row
+        }
     );
     assert_eq!(
         tools["upscale"]["properties"]["allow_unpriced"]["type"],
@@ -145,14 +155,14 @@ fn discovery_exposes_the_public_job_contract_only() {
     );
     let mut submit = job.clone();
     submit.as_object_mut().unwrap().remove("mode");
-    submit["wait"] = json!({"type":"boolean"});
+    assert_eq!(submit["wait"]["type"], "boolean");
     for name in ["image", "video"] {
         assert_eq!(tools[name]["properties"], submit);
     }
     let forged = json!({"project":Uuid::new_v4(),"prompt":"test","batch_id":Uuid::new_v4()});
     assert_eq!(
         request(&dir, &["plan", "image"], &forged)["code"],
-        "refused"
+        "invalid_request"
     );
     std::fs::remove_dir_all(dir).unwrap();
 }

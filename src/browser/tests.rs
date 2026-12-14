@@ -52,11 +52,28 @@ fn chrome_blank_page_both_modes() -> Result<()> {
 fn ambiguous_requests_cannot_prove_a_specific_submit() {
     let project = Uuid::new_v4();
     let url = "https://flow.google.com/_/Flow/data/batchexecute?rpcids=ogiZ0b";
+    assert_eq!(submit_count(&format!("{url}%2CZ9cAtf")), 2);
     for (suffix, body, expected) in [
         ("", project.to_string(), Some("ogiZ0b")),
         ("", String::new(), None),
         ("&rpcids=YhhmEf", project.to_string(), None),
         ("%2CiFxMud", project.to_string(), None),
+        (
+            "%2CiFxMud",
+            format!(
+                "f.req={}",
+                json!([[["ogiZ0b", json!([project]).to_string()], ["iFxMud", "[]"]]])
+            ),
+            Some("ogiZ0b"),
+        ),
+        (
+            ",iFxMud",
+            format!(
+                "f.req={}",
+                json!([[["ogiZ0b", "[]"], ["iFxMud", json!([project]).to_string()]]])
+            ),
+            None,
+        ),
     ] {
         let request = json!({"url":format!("{url}{suffix}"),"postData":body});
         assert_eq!(tracked_submit(&request, Some(project)), expected);
@@ -158,7 +175,18 @@ impl Fixture {
             return client.write_all(&bytes);
         }
         if header.starts_with("POST /ping ") {
-            received.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let count = received.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let status = if count == 0 {
+                "200 OK"
+            } else {
+                "403 Forbidden"
+            };
+            let body = r#"[["wrb.fr","iFxMud","[\"PUBLIC_ERROR_UNUSUAL_ACTIVITY\"]"]]"#;
+            return write!(
+                client,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
         }
         let body = if header.starts_with("GET /project/") {
             html
@@ -213,7 +241,11 @@ fn cold_app_storage_and_delivery() -> Result<()> {
     let id = Uuid::new_v4();
     for n in 0..2 {
         let start = Instant::now();
-        let mut b = fixture.launch(id, Mode::configured()?)?;
+        #[cfg(target_os = "linux")]
+        let mode = Mode::configured()?;
+        #[cfg(not(target_os = "linux"))]
+        let mode = Mode::Headless;
+        let mut b = fixture.launch(id, mode)?;
         let ready = start.elapsed().as_micros();
         assert_eq!(
             b.eval("localStorage.getItem('trial')")?,
@@ -234,7 +266,9 @@ fn cold_app_storage_and_delivery() -> Result<()> {
         b.await_reply(Duration::from_secs(2))?;
         ensure!(b.responses.len() == 1, "missing notification");
         let ms = now.elapsed().as_millis();
-        assert_eq!(b.responses[0].status, 200);
+        assert_eq!(b.responses[0].status, if n == 0 { 200 } else { 403 });
+        let warning = b.check_before_submit(false).unwrap_err();
+        assert!(security_stop(&warning.to_string()), "{warning}");
         b.call("Page.enable", json!({}))?;
         b.call(
             "Page.setInterceptFileChooserDialog",
@@ -263,6 +297,29 @@ fn command_deadline_includes_unrelated_browser_events() -> Result<()> {
         Uuid::new_v4(),
         Mode::Headless,
     )?;
+    let project = b.project.unwrap();
+    b.eval("document.body.insertAdjacentHTML('beforeend','<flow-image-tile><img width=32 height=32 data-media-id=old></flow-image-tile>');true")?;
+    let baseline = b.action("grid", &json!({"project":project,"baseline":true}))?;
+    assert_eq!(baseline["tiles"][0][0], "old");
+    let start_bytes = b.sent_bytes;
+    for _ in 0..19 {
+        b.action("grid", &json!({"project":project}))?;
+    }
+    let full = b.sent_bytes - start_bytes;
+    let start_bytes = b.sent_bytes;
+    let grid = b.watch_grid(project, false)?;
+    for _ in 0..19 {
+        b.read_grid(&grid)?;
+    }
+    let compact = b.sent_bytes - start_bytes;
+    eprintln!("19 grid reads, local CDP request bytes {full} -> {compact}");
+    assert!(compact * 10 < full);
+    assert_eq!(b.read_grid(&grid)?["tiles"], json!([]));
+    b.eval("document.querySelector('img').dataset.mediaId='new'")?;
+    assert_eq!(b.read_grid(&grid)?["tiles"][0][0], "new");
+    assert_eq!(b.read_grid(&grid)?["pending"], 0);
+    b.eval("document.body.appendChild(document.createElement('flow-pending-tile')).textContent='waiting'")?;
+    assert_eq!(b.read_grid(&grid)?["pending"], 1);
     b.call("Runtime.enable", json!({}))?;
     let start = Instant::now();
     let expression =

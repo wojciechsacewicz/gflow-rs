@@ -4,6 +4,77 @@ use std::{
     process::Command,
 };
 
+fn open_pipe() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "stdin pipe still open, send the entire job as JSON or close stdin for a positional prompt",
+    )
+}
+
+pub fn stdin_ready(require_closed: bool) -> io::Result<bool> {
+    #[cfg(unix)]
+    {
+        let mut fd = libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut fd, 1, 0) };
+        if ready < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if ready == 0 {
+            return if require_closed {
+                Err(open_pipe())
+            } else {
+                Ok(false)
+            };
+        }
+        Ok(fd.revents & libc::POLLIN != 0)
+    }
+    #[cfg(windows)]
+    {
+        use std::{os::windows::io::AsRawHandle, ptr::null_mut};
+        use windows_sys::Win32::{
+            Storage::FileSystem::{FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType},
+            System::Pipes::PeekNamedPipe,
+        };
+        let handle = io::stdin().as_raw_handle();
+        match unsafe { GetFileType(handle) } {
+            FILE_TYPE_DISK => Ok(true),
+            FILE_TYPE_PIPE => {
+                let mut available = 0;
+                if unsafe {
+                    PeekNamedPipe(
+                        handle,
+                        null_mut(),
+                        0,
+                        null_mut(),
+                        &mut available,
+                        null_mut(),
+                    )
+                } == 0
+                {
+                    let error = io::Error::last_os_error();
+                    if error.kind() == io::ErrorKind::BrokenPipe {
+                        return Ok(false);
+                    }
+                    return Err(error);
+                }
+                if available == 0 {
+                    return if require_closed {
+                        Err(open_pipe())
+                    } else {
+                        Ok(false)
+                    };
+                }
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+}
+
 pub fn directory() -> fs::DirBuilder {
     #[cfg(unix)]
     {
@@ -32,6 +103,23 @@ pub fn file() -> fs::OpenOptions {
         options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     }
     options
+}
+
+#[cfg(target_os = "macos")]
+pub fn clone_copy(source: &Path, dest: &Path) -> bool {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let (Ok(src), Ok(dst)) = (
+        CString::new(source.as_os_str().as_bytes()),
+        CString::new(dest.as_os_str().as_bytes()),
+    ) else {
+        return false;
+    };
+    unsafe { libc::clonefile(src.as_ptr(), dst.as_ptr(), 0) == 0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn clone_copy(_: &Path, _: &Path) -> bool {
+    false
 }
 
 pub fn sync_dir(path: impl AsRef<Path>) -> io::Result<()> {

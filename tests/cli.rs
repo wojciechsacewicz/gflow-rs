@@ -43,6 +43,12 @@ fn validate_real_requests() {
 }
 #[test]
 fn video_never_spends_by_default() {
+    let mixed = run(
+        &["plan", "video", "test"],
+        json!({"max_credits":2,"count":2}),
+        false,
+    );
+    assert_eq!(mixed["code"], "invalid_request");
     let job = json!({"project":uuid::Uuid::new_v4(),"prompt":"PRIVATE_PROMPT"});
     assert_eq!(
         run(&["plan", "video"], job.clone(), true)["model"],
@@ -256,7 +262,7 @@ fn legacy_pause_does_not_mask_job_status_or_duplicate_protection() {
     let id = uuid::Uuid::new_v4().to_string();
     std::fs::create_dir_all(root.join(&id)).unwrap();
     std::fs::write(root.join("paused"), "owner review").unwrap();
-    let state = json!({"state":"submission_uncertain","retry":false,"diagnostics":{"phase":"result","response":{"operation":"image_status","http_status":200,"refused":false}}});
+    let state = json!({"state":"submission_uncertain","active":false,"next":"inspect_flow","retry":false,"diagnostics":{"phase":"result","response":{"operation":"image_status","http_status":200,"refused":false}}});
     std::fs::write(root.join(&id).join("status.json"), state.to_string()).unwrap();
     for mode in ["headed", "headless"] {
         let tool = || {

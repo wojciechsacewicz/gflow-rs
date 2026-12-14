@@ -117,16 +117,6 @@ pub(super) fn source(browser: &mut Browser, req: &Request) -> Result<Uuid> {
     bail!("clip not confirmed in project")
 }
 
-pub(super) fn prior_warnings(browser: &mut Browser) -> Result<()> {
-    inspect(browser, false, &mut Value::Null, |_, frames| {
-        ensure!(
-            !frames.iter().any(diagnostics::is_submit),
-            "unexpected early submission"
-        );
-        Ok(())
-    })
-}
-
 pub(super) fn replies(browser: &mut Browser, diag: &mut Value, prior: bool) -> Result<Vec<Value>> {
     let mut output = vec![];
     inspect(browser, prior, diag, |_, frames| {

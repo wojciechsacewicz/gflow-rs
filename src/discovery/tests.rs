@@ -1,6 +1,19 @@
 use super::*;
 
 #[test]
+fn failed_creation_receipt_preserves_confirmed_project() {
+    let (project, id) = (Uuid::new_v4(), Uuid::new_v4());
+    let absent = std::env::temp_dir().join(id.to_string());
+    let err = Creation::Created { project }
+        .record(&absent, id)
+        .unwrap_err();
+    let report = response(Err(err));
+    assert_eq!(report["project"], json!(project));
+    assert_eq!(report["code"], "status_write_failed");
+    assert_eq!(report["retry"], false);
+}
+
+#[test]
 fn balance_reads_only_measured_shapes() {
     for (encoded, expected) in [
         (json!([54, 0, 8, 1, null, 54, [1]]), Some(54)),

@@ -5,7 +5,12 @@ use std::{
     process::{Command, Stdio},
 };
 
-pub fn send(args: &[&str], input: Value, batch_id: Option<Uuid>) -> Result<Value> {
+pub fn send(
+    args: &[&str],
+    input: Value,
+    batch_id: Option<Uuid>,
+    digests: Vec<String>,
+) -> Result<Value> {
     let root = home()?;
     ensure!(
         platform::private(&root)?,
@@ -31,11 +36,14 @@ pub fn send(args: &[&str], input: Value, batch_id: Option<Uuid>) -> Result<Value
         .spawn()?;
     serde_json::to_writer(
         child.stdin.take().context("missing worker input")?,
-        &json!({"args":args,"batch_id":batch_id,"input":input}),
-    )?;
-    let output = child.wait_with_output()?;
-    let result: Value = serde_json::from_slice(&output.stdout)
-        .context("response lost, check job status before retrying")?;
+        &json!({"args":args,"batch_id":batch_id,"digests":digests,"input":input}),
+    )
+    .map_err(|_| diagnostics::worker_lost(&input))?;
+    let output = child
+        .wait_with_output()
+        .map_err(|_| diagnostics::worker_lost(&input))?;
+    let result: Value =
+        serde_json::from_slice(&output.stdout).map_err(|_| diagnostics::worker_lost(&input))?;
     if result["detail"].is_string() {
         return Err(diagnostics::JobReport(result).into());
     }
@@ -47,6 +55,7 @@ struct Message {
     args: Vec<String>,
     input: Value,
     batch_id: Option<Uuid>,
+    digests: Vec<String>,
 }
 
 pub fn serve() -> Result<()> {
@@ -65,6 +74,7 @@ pub fn serve() -> Result<()> {
         Mode::configured()?,
         &mut session,
         request.batch_id,
+        request.digests,
     );
     writeln!(io::stdout(), "{}", response(result))?;
     Ok(())

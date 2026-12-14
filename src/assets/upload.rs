@@ -24,27 +24,14 @@ fn extension(format: Option<image::ImageFormat>) -> Result<&'static str> {
     })
 }
 
-pub(super) fn preflight(path: &Path) -> Result<()> {
-    check_size(path)?;
-    let reader = image::ImageReader::open(path)?.with_guessed_format()?;
-    extension(reader.format())?;
-    let (w, h) = reader
-        .into_dimensions()
-        .map_err(|_| anyhow::anyhow!("invalid image data"))?;
-    ensure!(
-        (1..=16384).contains(&w) && (1..=16384).contains(&h),
-        "invalid upload dimensions"
-    );
-    Ok(())
-}
-
 pub(super) struct Image {
     name: String,
     bytes: Vec<u8>,
+    pub(super) digest: String,
 }
 
 impl Image {
-    pub(super) fn read(path: &Path) -> Result<Self> {
+    pub(super) fn read(path: &Path, expected: Option<&str>) -> Result<Self> {
         check_size(path)?;
         let mut bytes = Vec::new();
         fs::File::open(path)?
@@ -53,21 +40,38 @@ impl Image {
         ensure!(bytes.len() as u64 <= MAX_FILE, "upload exceeds 32 MiB");
         let mut reader = image::ImageReader::new(Cursor::new(&bytes)).with_guessed_format()?;
         let ext = extension(reader.format())?;
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(16384);
-        limits.max_image_height = Some(16384);
-        limits.max_alloc = Some(256 << 20);
-        reader.limits(limits);
-        reader
-            .decode()
-            .map_err(|_| anyhow::anyhow!("invalid image data"))?;
+        use sha2::{Digest, Sha256};
+        let digest = crate::hex_digest(&Sha256::digest(&bytes));
+        if let Some(expected) = expected {
+            ensure!(digest == expected, "reference changed after validation");
+        } else {
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(16384);
+            limits.max_image_height = Some(16384);
+            limits.max_alloc = Some(256 << 20);
+            reader.limits(limits);
+            reader
+                .decode()
+                .map_err(|_| anyhow::anyhow!("invalid image data"))?;
+        }
         Ok(Self {
+            digest,
             name: format!("{}.{ext}", Uuid::new_v4().simple()),
             bytes,
         })
     }
 
     pub(super) fn send(self, b: &mut Browser, dir: &Path, project: Uuid) -> Result<Uuid> {
+        let cache = store(project)?.join("by-content").join(&self.digest);
+        if let Ok(raw) = fs::read(cache.join("status.json"))
+            && let Ok(id) = serde_json::from_slice::<Uuid>(&raw)
+            && let Some(name) = caption(project, id)?
+        {
+            let tiles = b.action("uploaded", &json!({"project":project,"name":name}))?;
+            if tiles["ids"] == json!([id]) {
+                return Ok(id);
+            }
+        }
         let node = chooser(b, project)?;
         let copy = dir.join(&self.name);
         let mut file = fs::File::create_new(&copy)?;
@@ -91,6 +95,9 @@ impl Image {
             let mut record = fs::File::create_new(folder.join(id.to_string()))?;
             record.write_all(self.name.as_bytes())?;
             record.sync_all()?;
+            if fs::create_dir_all(&cache).is_ok() {
+                let _ = flow::save(&cache, &json!(id));
+            }
             Ok(id)
         })();
         let cleanup = fs::remove_file(copy);

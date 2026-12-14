@@ -69,22 +69,32 @@ fn validated(action: &str, input: &Value) -> Result<(Request, Operation)> {
 
 pub fn plan(action: &str, input: &Value) -> Result<Value> {
     let (request, operation) = validated(action, input)?;
+    if let Some(id) = request.id {
+        batch::available(id, None)?;
+    }
+    let mut missing = request::missing(true);
+    if request.max_credits == 0 {
+        missing.push("max_credits");
+    }
     let model = match operation {
         Operation::Edit => "Omni 1.2 Flash",
         Operation::Extend(_) => "Omni Extend",
     };
-    Ok(
-        json!({"action":action,"model":model,"project":request.project,"media_id":request.media_id,
-        "duration":request.duration,"max_credits":request.max_credits,"submitted":false}),
-    )
+    let mut plan = json!({"validated":missing.is_empty(),"missing_requirements":missing,"requires_live_check":true,"action":action,"model":model,"project":request.project,"media_id":request.media_id,
+        "duration":request.duration,"max_credits":request.max_credits,"submitted":false});
+    if request.max_credits == 0 {
+        plan["next"] = json!("set_max_credits");
+    }
+    Ok(plan)
 }
 
 fn editor(browser: &mut Browser, step: &str, data: &Value) -> Result<Value> {
     let result = browser.eval(&format!(
-        "({})({},{})",
+        "({})({},{},{})",
         include_str!("clips/editor.js"),
         json!(step),
-        data
+        data,
+        include_str!("credits.js")
     ))?;
     if let Some(message) = result["error"].as_str() {
         bail!("clip editor: {message}")
@@ -128,7 +138,7 @@ pub fn run(browser: &mut Browser, action: &str, input: &Value, submit: bool) -> 
         flow::escape(browser)?;
     }
     if !submit {
-        records::prior_warnings(browser)?;
+        browser.check_before_submit(true)?;
         data.as_object_mut().unwrap().remove("prompt");
         data["source_workflow_id"] = json!(workflow);
         data["settings_checked"] = json!(true);
@@ -136,17 +146,16 @@ pub fn run(browser: &mut Browser, action: &str, input: &Value, submit: bool) -> 
     }
     ensure!(credits <= u64::from(req.max_credits), "credit_guard");
     let id = req.id.context("missing clip job ID")?;
-    let dir = home()?.join(id.to_string());
-    records::prior_warnings(browser)?;
+    browser.check_before_submit(true)?;
     let point = editor(browser, "target", &data)?;
 
-    fs::create_dir(&dir).context("could not reserve clip job ID")?;
+    let dir = batch::reserve_dir(id, None)?;
+    let _activity = flow::activity(&dir)?;
     let mut report = json!({"id":id,"project":req.project,"source_media_id":req.media_id,"source_workflow_id":workflow,"action":action,
         "state":"submission_uncertain","retry":false,"credits":credits,"browser_mode":browser.mode});
     flow::save(&dir, &report)?;
     let released = guard.authorize(workflow);
     browser.guard_requests(move |request| guard.allows(request));
-    browser.begin_capture();
     let mut diag = json!({"phase":"submit"});
     let pending = Pending {
         operation,
@@ -157,6 +166,7 @@ pub fn run(browser: &mut Browser, action: &str, input: &Value, submit: bool) -> 
         request: &req,
     };
     let result = (|| -> Result<()> {
+        browser.check_before_submit(true)?;
         for event in ["mousePressed", "mouseReleased"] {
             browser.call(
                 "Input.dispatchMouseEvent",
@@ -171,14 +181,13 @@ pub fn run(browser: &mut Browser, action: &str, input: &Value, submit: bool) -> 
         Ok(()) => {
             diag["phase"] = json!("done");
             report["diagnostics"] = diag;
-            flow::save(&dir, &report)?;
+            report["submitted"] = json!(true);
+            flow::save_result(&dir, &mut report);
             Ok(report)
         }
         Err(error) => {
             let mut failed = diagnostics::stopped(report, diag, &error);
-            if flow::save(&dir, &failed.0).is_err() {
-                failed.0["status_write_failed"] = json!(true)
-            }
+            flow::save_result(&dir, &mut failed.0);
             Err(failed.into())
         }
     }
@@ -231,6 +240,8 @@ impl Pending<'_> {
             }
             if let records::Progress::Finished { asset, url } = state {
                 diag["phase"] = json!("download");
+                diag["evidence"] = json!("identified");
+                diag["media_ids"] = json!([asset.media_id]);
                 report["state"] = json!("download_pending");
                 flow::save(self.dir, report)?;
                 let target = self.dir.join(format!("{}.part", asset.media_id));

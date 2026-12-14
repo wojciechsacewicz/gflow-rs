@@ -33,15 +33,20 @@ fn fresh(input: &Value) -> Result<()> {
 }
 
 pub fn route(args: &[&str], input: Value) -> Result<Value> {
-    route_owned(args, input, None)
+    route_owned(args, input, None, vec![])
 }
 
-pub fn row(mode: &str, input: Value, batch_id: Uuid) -> Result<Value> {
+pub fn row(mode: &str, input: Value, batch_id: Uuid, digests: Vec<String>) -> Result<Value> {
     ensure!(MODES.contains(&mode), "unknown batch row mode");
-    route_owned(&[mode], input, Some(batch_id))
+    route_owned(&[mode], input, Some(batch_id), digests)
 }
 
-fn route_owned(args: &[&str], mut input: Value, owner: Option<Uuid>) -> Result<Value> {
+fn route_owned(
+    args: &[&str],
+    mut input: Value,
+    owner: Option<Uuid>,
+    mut digests: Vec<String>,
+) -> Result<Value> {
     match args {
         ["batch", ..] => return batch::run(args, input),
         ["design", action] => return design::run(action, input),
@@ -49,12 +54,12 @@ fn route_owned(args: &[&str], mut input: Value, owner: Option<Uuid>) -> Result<V
         ["clip", action, "plan"] => return clips::plan(action, &input),
         ["doctor"] => return doctor(),
         ["download" | "library" | "recover"] => {
-            if let Some(result) = catalog::local(args, &input)? {
+            if let Some(result) = catalog::local(args, &mut input)? {
                 return Ok(result);
             }
             ensure!(args != ["library"], "no local library");
         }
-        ["stop"] => return worker::send(args, input, owner),
+        ["stop"] => return worker::send(args, input, owner, digests),
         _ => {}
     }
     let cwd = std::env::current_dir()?;
@@ -73,16 +78,30 @@ fn route_owned(args: &[&str], mut input: Value, owner: Option<Uuid>) -> Result<V
             }
         }
     }
-    Operation::prepare(args, &input, Mode::configured()?, owner)?;
+    let op = Operation::prepare(args, &input, Mode::configured()?, owner)?;
+    if owner.is_none()
+        && let Operation::Generate { job, .. } = &op
+    {
+        digests = job.validate_files(&mut Default::default())?;
+        if job.bound() {
+            input["project"] = json!(job.project);
+        }
+    }
+    if args == ["upload"] {
+        digests.push(assets::validate_upload(&input)?);
+    }
     if matches!(args, ["image" | "video"] | ["upscale", "run"])
         && let Some(path) = input["out"].as_str()
     {
-        catalog::prepare_output(std::path::Path::new(path))?;
+        catalog::preflight_output(std::path::Path::new(path))?;
     }
     let id = input.get("id").cloned();
-    worker::send(args, input, owner).map_err(|error| {
+    worker::send(args, input, owner, digests).map_err(|error| {
         if let Some(id) = id {
             let mut report = response(Err(error));
+            if report["code"] == "invalid_request" && owner.is_some() {
+                report["code"] = json!("failed_before_submit");
+            }
             report["id"] = id;
             diagnostics::JobReport(report).into()
         } else {
@@ -110,7 +129,7 @@ enum Operation {
 impl Operation {
     fn prepare(args: &[&str], input: &Value, mode: Mode, owner: Option<Uuid>) -> Result<Self> {
         let project = || field_id(input, "project");
-        Ok(match args {
+        let op = match args {
             ["projects"] => Self::Projects,
             ["models", kind, id] if MODES.contains(kind) => {
                 let id = Uuid::parse_str(id)?;
@@ -133,19 +152,14 @@ impl Operation {
                 }
             }
             ["upload"] => {
-                assets::validate_upload(input)?;
+                assets::validate_upload_fields(input)?;
                 batch::ensure_owner(field_id(input, "id")?, None)?;
                 Self::Upload(project()?)
             }
             ["download" | "recover"] => Self::Fetch(project()?),
             ["upscale", action @ ("run" | "options")] => {
                 let submit = *action == "run";
-                if submit {
-                    export::preflight(input)?;
-                    batch::ensure_owner(field_id(input, "id")?, None)?;
-                } else {
-                    export::plan(input)?;
-                }
+                export::preflight(input, submit)?;
                 Self::Export(project()?, submit)
             }
             [
@@ -169,6 +183,15 @@ impl Operation {
                     fresh(input)?;
                 }
                 let (mut job, plan) = parse(kind, input.clone(), mode)?;
+                if job.bound() && job.project.is_nil() {
+                    let resolved = match owner {
+                        Some(batch_id) => batch::default_project(batch_id)?,
+                        None => project::previous()?,
+                    }
+                    .context("no previous project, specify an existing project")?;
+                    job.validate_project(resolved)?;
+                    job.project = resolved;
+                }
                 if submit {
                     batch::ensure_owner(field_id(input, "id")?, owner)?;
                     job.batch_id = owner;
@@ -186,7 +209,16 @@ impl Operation {
                 }
             }
             _ => bail!("use gflow-rs --help"),
-        })
+        };
+        if matches!(
+            args,
+            ["image" | "video"] | ["clip", _, "run"] | ["upscale", "run"]
+        ) {
+            request::require_tools(
+                args[0] == "video" || args[0] == "clip" || input["mode"] == "video",
+            )?;
+        }
+        Ok(op)
     }
 
     fn open(&self, mode: Mode) -> Result<Browser> {
@@ -195,13 +227,7 @@ impl Operation {
             Self::Balance => return Browser::credits(mode),
             Self::Discover(id) => *id,
             Self::Generate { job, submit, .. } if job.project.is_nil() => {
-                return project::open(
-                    mode,
-                    *submit,
-                    !job.ref_ids.is_empty()
-                        || !job.characters.is_empty()
-                        || !job.frame_ids.is_empty(),
-                );
+                return project::open(mode, *submit, job.bound(), job.batch_id);
             }
             Self::Generate { job, .. } => Some(job.project),
             Self::Export(id, _)
@@ -216,19 +242,27 @@ impl Operation {
 
 pub fn execute(
     args: &[&str],
-    input: Value,
+    mut input: Value,
     mode: Mode,
     session: &mut Option<Browser>,
     owner: Option<Uuid>,
+    digests: Vec<String>,
 ) -> Result<Value> {
     let start = Instant::now();
     if matches!(args, ["download" | "recover"])
-        && let Some(local) = catalog::local(args, &input)?
+        && let Some(local) = catalog::local(args, &mut input)?
     {
         return Ok(local);
     }
     let op = Operation::prepare(args, &input, mode, owner)?;
-    let b = session.insert(op.open(mode)?);
+    let b = session.insert(op.open(mode).map_err(|error| {
+        let mut report = response(Err(error));
+        if report["code"] == "invalid_request" {
+            report["code"] = json!("failed_before_submit");
+        }
+        report["submitted"] = json!(false);
+        diagnostics::JobReport(report)
+    })?);
     let mut result = match op {
         Operation::Projects => b.action("projects", &json!({}))?,
         Operation::Discover(_) | Operation::Balance => discovery::run(b, args, &input)?,
@@ -245,15 +279,19 @@ pub fn execute(
         } => {
             let id = b.project.context("missing generation project")?;
             job.project = id;
+            job.digests = digests;
             plan["project"] = json!(id);
-            if submit {
-                project::remember(id)?;
+            let mut result = flow::execute(b, *job, plan, submit, start)?;
+            if submit && result["state"] == "complete" && project::remember(id).is_err() {
+                result["warning"] = json!("could not save last project");
             }
-            flow::execute(b, *job, plan, submit, start)?
+            result
         }
         Operation::Export(_, submit) => export::run(b, &input, submit)?,
-        Operation::Upload(_) => assets::upload(b, &input)?,
-        Operation::Fetch(_) => catalog::remote(b, args, &input)?,
+        Operation::Upload(_) => {
+            assets::upload(b, &input, digests.first().context("missing upload digest")?)?
+        }
+        Operation::Fetch(_) => catalog::remote(b, args, &mut input)?,
         Operation::Clip(_, submit) => clips::run(b, args[1], &input, submit)?,
     };
     ensure!(result.is_object(), "invalid operation result");

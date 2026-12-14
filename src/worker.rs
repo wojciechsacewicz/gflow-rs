@@ -52,7 +52,12 @@ fn start() -> Result<UnixStream> {
     }
     bail!("Flow worker startup timeout")
 }
-pub fn send(args: &[&str], input: Value, batch_id: Option<Uuid>) -> Result<Value> {
+pub fn send(
+    args: &[&str],
+    input: Value,
+    batch_id: Option<Uuid>,
+    digests: Vec<String>,
+) -> Result<Value> {
     let mode = if args == ["stop"] {
         None
     } else {
@@ -73,15 +78,16 @@ pub fn send(args: &[&str], input: Value, batch_id: Option<Uuid>) -> Result<Value
     s.set_read_timeout(Some(Duration::from_secs(1000)))?;
     serde_json::to_writer(
         &mut s,
-        &json!({"args":args,"batch_id":batch_id,"browser_mode":mode,"input":input,"version":env!("CARGO_PKG_VERSION")}),
-    )?;
-    s.write_all(b"\n")?;
+        &json!({"args":args,"batch_id":batch_id,"digests":digests,"browser_mode":mode,"input":input,"version":env!("CARGO_PKG_VERSION")}),
+    ).map_err(|_|diagnostics::worker_lost(&input))?;
+    s.write_all(b"\n")
+        .map_err(|_| diagnostics::worker_lost(&input))?;
     let mut line = String::new();
     BufReader::new(s)
         .read_line(&mut line)
-        .context("worker unavailable, check job status")?;
+        .map_err(|_| diagnostics::worker_lost(&input))?;
     let result: Value =
-        serde_json::from_str(&line).context("response lost, check job status before retrying")?;
+        serde_json::from_str(&line).map_err(|_| diagnostics::worker_lost(&input))?;
     if result["detail"].is_string() {
         return Err(diagnostics::JobReport(result).into());
     }
@@ -101,7 +107,14 @@ fn handle(msg: Value, session: &mut Option<Browser>) -> Result<Value> {
     let mode: Mode =
         serde_json::from_value(msg["browser_mode"].clone()).context("invalid browser mode")?;
     let owner = serde_json::from_value(msg["batch_id"].clone())?;
-    dispatch::execute(&args, msg["input"].clone(), mode, session, owner)
+    dispatch::execute(
+        &args,
+        msg["input"].clone(),
+        mode,
+        session,
+        owner,
+        serde_json::from_value(msg["digests"].clone())?,
+    )
 }
 pub fn serve() -> Result<()> {
     let path = socket()?;

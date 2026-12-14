@@ -69,10 +69,25 @@ pub fn inspect(
                 body.contains(UNUSUAL)
                     && serde_json::from_str::<Value>(body).map_or(true, |value| unusual(&value))
             });
-        let explicit = details
+        let reason_code = details
             .as_array()
-            .is_some_and(|a| a.iter().any(|e| e[0] == ERROR_INFO && e[1][0] == UNUSUAL));
-        if !security && !(matching && f[2].is_null() && details.is_array()) {
+            .into_iter()
+            .flatten()
+            .filter(|e| e[0] == ERROR_INFO)
+            .find_map(|e| match e[1][0].as_str()? {
+                UNUSUAL => Some(UNUSUAL),
+                "PUBLIC_ERROR_MODEL_ACCESS_DENIED" => Some("model_access_denied"),
+                "PUBLIC_ERROR_PER_MODEL_DAILY_QUOTA_REACHED"
+                | "PUBLIC_ERROR_PER_MODEL_DAILY_QUOTA_REACHED_UPGRADEABLE" => {
+                    Some("model_daily_quota")
+                }
+                _ => None,
+            });
+        if !security
+            && !(matching
+                && f[2].is_null()
+                && (details.is_array() || f[5][0].as_u64().is_some_and(|s| s > 0)))
+        {
             continue;
         }
         let refused = matching
@@ -80,34 +95,69 @@ pub fn inspect(
             && request_rpc == Some(rpc)
             && http == 200
             && f.get(2).is_some_and(Value::is_null)
-            && f[5][0] == 7
-            && explicit
+            && matches!(
+                (reason_code, f[5][0].as_u64()),
+                (Some(UNUSUAL), Some(7))
+                    | (
+                        Some("model_access_denied" | "model_daily_quota"),
+                        Some(7 | 8)
+                    )
+            )
             && frames.len() == 1
             && !prior
             && !malformed;
+        let reason = reason_code.unwrap_or(match f[5][0].as_u64() {
+            Some(7) => "permission_denied",
+            Some(8) => "quota_exceeded",
+            Some(16) => "login_required",
+            Some(14) => "unavailable",
+            _ => "rpc_error",
+        });
         let info = json!({"rpc":kind.map(|_|rpc),"operation":kind.unwrap_or("unknown"),
             "http_status":http,"rpc_status":f[5][0].as_u64().filter(|x|*x<=16),
-            "refused":refused,"reason":if security{UNUSUAL}else{"rpc_error"}});
+            "refused":refused,"reason":if security{UNUSUAL}else{reason}});
         if security {
             *diag = info;
             bail!("Flow security warning ({UNUSUAL}), check Flow before trying again");
         }
-        failure = Some(info);
+        if request_rpc == Some(rpc) || failure.is_none() {
+            failure = Some(info);
+        }
     }
     if http == 403 || ((frames.is_empty() || malformed) && text.contains(UNUSUAL)) {
         *diag = json!({"operation":"unknown","http_status":http,"refused":false,"reason":if http==403{"http_forbidden"}else{"unparsed_security_warning"}});
         bail!("security challenge, check Flow before trying again")
     }
-    if let Some(info) = failure {
-        *diag = info;
-        bail!("Flow operation failed, check job status")
-    }
+
     if http != 200 {
         *diag =
             json!({"operation":"unknown","http_status":http,"refused":false,"reason":"http_error"});
         bail!("unexpected Flow HTTP status {http}")
     }
     frames.retain(|f| matches_job(f, video));
+    if let Some(info) = failure {
+        *diag = info;
+        frames.retain(|f| f[2].is_string());
+        ensure!(
+            !frames.is_empty(),
+            "Flow operation failed, check job status"
+        );
+    }
+    let mut broken_payload = false;
+    frames.retain(|f| {
+        let ok = f[2]
+            .as_str()
+            .is_none_or(|s| serde_json::from_str::<serde::de::IgnoredAny>(s).is_ok());
+        broken_payload |= !ok;
+        ok
+    });
+    if broken_payload && frames.is_empty() {
+        bail!("malformed Flow response")
+    }
+    malformed |= broken_payload;
+    if malformed && !frames.is_empty() && diag.is_null() {
+        *diag = json!({"reason":"malformed_response","refused":false});
+    }
     Ok(frames)
 }
 
@@ -121,7 +171,16 @@ impl std::fmt::Display for JobReport {
 }
 impl std::error::Error for JobReport {}
 
-pub fn stopped(mut report: Value, diag: Value, error: &anyhow::Error) -> JobReport {
+pub fn worker_lost(input: &Value) -> JobReport {
+    let mut report = json!({"code":"worker_response_lost","detail":"worker response lost, check status before proceeding","retry":false});
+    if let Some(id) = input["id"].as_str() {
+        report["id"] = json!(id);
+        report["command"] = json!(format!("gflow-rs status {id}"));
+    }
+    JobReport(report)
+}
+
+pub fn stopped(mut report: Value, mut diag: Value, error: &anyhow::Error) -> JobReport {
     if report["state"] == "preparing" {
         report["state"] = json!("stopped_before_submit");
     } else if diag["phase"] == "publish"
@@ -130,12 +189,44 @@ pub fn stopped(mut report: Value, diag: Value, error: &anyhow::Error) -> JobRepo
         report["state"] = json!("delivery_failed");
         report["submitted"] = json!(true);
         report["next"] = json!("recover");
+        if let Some(failure) = error.downcast_ref::<JobReport>() {
+            for field in ["files", "delivered", "missing_ids"] {
+                report[field] = failure.0[field].clone();
+            }
+        }
+        if let Some(files) = diag.as_object_mut().and_then(|d| d.remove("saved_files"))
+            && let Some(saved) = files.as_array()
+        {
+            report["delivered"] = json!(saved.len());
+            report["missing_ids"] = json!(
+                diag["media_ids"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|id| !saved.iter().any(|file| file["media_id"] == **id))
+                    .collect::<Vec<_>>()
+            );
+            report["files"] = files;
+        }
     } else if diag["response"]["refused"] == true {
         report["state"] = json!("refused");
     }
+    let detail = format!("{error:#}");
+    if security_stop(&detail) {
+        report["code"] = json!("flow_security_warning");
+        report["next"] = json!("inspect_flow");
+    } else if let Some(
+        reason @ ("model_access_denied"
+        | "model_daily_quota"
+        | "permission_denied"
+        | "quota_exceeded"),
+    ) = diag["response"]["reason"].as_str()
+    {
+        report["reason"] = json!(reason);
+    }
     report["retry"] = json!(false);
     report["diagnostics"] = diag;
-    report["detail"] = json!(format!("{error:#}"));
+    report["detail"] = json!(detail);
     JobReport(report)
 }
 
@@ -220,6 +311,7 @@ mod tests {
             )
             .unwrap_err();
             let report = stopped(json!({"state":"submission_uncertain"}), diagnostics, &err);
+            assert_eq!(report.0["code"], "flow_security_warning");
             let worker = response(Err(report.into()));
             let output = response(Err(JobReport(worker.clone()).into()));
             assert_eq!(output, worker);
@@ -252,7 +344,51 @@ mod tests {
         let err = inspect(payload, 200, Some("iFxMud"), false, false, &mut diag).unwrap_err();
         assert!(security_stop(&err.to_string()));
         assert_eq!(diag["refused"], false);
+        for (code, reason) in [
+            ("PUBLIC_ERROR_MODEL_ACCESS_DENIED", "model_access_denied"),
+            (
+                "PUBLIC_ERROR_PER_MODEL_DAILY_QUOTA_REACHED_UPGRADEABLE",
+                "model_daily_quota",
+            ),
+        ] {
+            let error = inspect(
+                &DENIED.replace(UNUSUAL, code),
+                200,
+                Some("ogiZ0b"),
+                false,
+                false,
+                &mut diag,
+            )
+            .unwrap_err();
+            assert!(!security_stop(&error.to_string()));
+            assert_eq!(diag["reason"], reason);
+            assert_eq!(diag["refused"], true);
+        }
         let status = r#"[["wrb.fr","iFxMud","[1]"]]"#;
+        let mut malformed = Value::Null;
+        let frames = inspect(
+            &format!("{status}\n[broken"),
+            200,
+            None,
+            false,
+            true,
+            &mut malformed,
+        )
+        .unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(malformed["reason"], "malformed_response");
+        let failure = r#"[["wrb.fr","iFxMud",null,null,null,[8,null,[]]]]"#;
+        let frames = inspect(
+            &format!("{status}\n{failure}"),
+            200,
+            Some("iFxMud"),
+            false,
+            true,
+            &mut diag,
+        )
+        .unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(diag["reason"], "quota_exceeded");
         for text in [format!("{status}\n{DENIED}"), format!("{DENIED}\n{status}")] {
             let err = inspect(&text, 200, Some("ogiZ0b"), false, false, &mut diag).unwrap_err();
             assert!(security_stop(&err.to_string()));

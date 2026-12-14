@@ -29,6 +29,20 @@ pub(crate) fn save(dir: &Path, v: &Value) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn save_result(dir: &Path, report: &mut Value) {
+    if save(dir, report).is_err() {
+        report["status_write_failed"] = json!(true);
+        report["retry"] = json!(false);
+        if let Some(id) = report["id"].as_str().and_then(|s| Uuid::parse_str(s).ok())
+            && let Ok(Some(folder)) = batch::emergency_dir(id)
+            && platform::directory().create(&folder).is_ok()
+            && save(&folder, report).is_ok()
+        {
+            let _ = platform::sync_dir(folder.parent().unwrap());
+        }
+    }
+}
+
 #[derive(Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Stage {
@@ -36,8 +50,18 @@ enum Stage {
     SubmissionUncertain,
 }
 
+pub fn activity(dir: &Path) -> Result<fs::File> {
+    let file = platform::file()
+        .create_new(true)
+        .write(true)
+        .open(dir.join("active"))?;
+    file.lock()?;
+    Ok(file)
+}
+
 struct Reservation {
     dir: PathBuf,
+    _activity: fs::File,
     id: Uuid,
     batch_id: Option<Uuid>,
     project: Uuid,
@@ -50,10 +74,10 @@ impl Reservation {
     fn new(job: &Job, mode: browser::Mode, credits: u64) -> Result<Self> {
         ensure!(credits <= u64::from(job.max_credits), "credit_guard");
         let id = job.id.context("submission requires a unique id UUID")?;
-        let dir = home()?.join(id.to_string());
-        fs::create_dir(&dir).context("could not reserve job id")?;
-        crate::platform::sync_dir(home()?)?;
+        let dir = batch::reserve_dir(id, job.batch_id)?;
+        let activity = activity(&dir)?;
         let state = Self {
+            _activity: activity,
             dir,
             id,
             batch_id: job.batch_id,
@@ -79,14 +103,16 @@ impl Reservation {
     fn submit(&mut self, b: &mut Browser, plan: &Value, bound: &Value, diag: &Value) -> Result<()> {
         ensure!(matches!(self.stage, Stage::Preparing), "already submitted");
 
+        assets::verify(b, bound)?;
+        b.action("confirm", plan)?;
+        b.check_before_submit(plan["mode"] == "video")?;
         batch::before_submit(self.id, self.batch_id)?;
         self.stage = Stage::SubmissionUncertain;
         let mut report = self.report();
         report["diagnostics"] = diag.clone();
         save(&self.dir, &report)?;
-        assets::verify(b, bound)?;
         let point = b.action("confirm", plan)?;
-        b.begin_capture();
+        b.check_before_submit(plan["mode"] == "video")?;
         for event in ["mousePressed", "mouseReleased"] {
             b.call(
                 "Input.dispatchMouseEvent",
@@ -121,23 +147,22 @@ pub fn execute(
         b.action("focus", &plan)?;
         b.call("Input.insertText", json!({"text":job.prompt}))?;
         let bound = assets::attach(b, &job, &state.dir)?;
-        if job.duration.is_some() || job.has_attachments() {
-            let final_check = b.action("settings", &plan)?;
-            ensure!(final_check["credits"] == credits, "credit_guard");
-            close_settings(b)?;
-        }
-        let before = b.action("grid", &plan)?;
+        let before = b.action("grid", &json!({"project":job.project,"baseline":true}))?;
         b.call(
             "Network.enable",
             json!({"maxResourceBufferSize":8388608,"maxTotalBufferSize":33554432}),
         )?;
+        let final_check = b.action("settings", &plan)?;
+        ensure!(final_check["credits"] == credits, "credit_guard");
+        close_settings(b)?;
         plan["prompt"] = json!(job.prompt);
         b.action("submit", &plan)?;
         diag["phase"] = json!("submit");
         diag["before_click_ms"] = json!(start.elapsed().as_millis());
+        let grid = b.watch_grid(job.project, job.duration.is_some())?;
         state.submit(b, &plan, &bound, &diag)?;
         diag["phase"] = json!("result");
-        let outcome = media::collect(b, &job, &state.dir, &before, &mut diag);
+        let outcome = media::collect(b, &job, &state.dir, &before, &mut diag, &grid);
         diag["submit_requests_seen"] = json!(b.submit_requests);
         outcome
     })();
@@ -145,11 +170,13 @@ pub fn execute(
     match result {
         Ok(mut v) => {
             diag["phase"] = json!("done");
+            catalog::result_counts(&mut v, job.count.unwrap());
             v["browser_mode"] = json!(b.mode);
             v["diagnostics"] = diag;
             v["project"] = json!(job.project);
             v["credits"] = json!(credits);
-            save(&state.dir, &v)?;
+            v["submitted"] = json!(true);
+            save_result(&state.dir, &mut v);
             if v["state"] == "complete"
                 && let Some(fields) = v.as_object_mut()
             {
@@ -159,9 +186,7 @@ pub fn execute(
         }
         Err(e) => {
             let mut report = diagnostics::stopped(state.report(), diag, &e);
-            if save(&state.dir, &report.0).is_err() {
-                report.0["status_write_failed"] = json!(true);
-            }
+            save_result(&state.dir, &mut report.0);
             Err(report.into())
         }
     }

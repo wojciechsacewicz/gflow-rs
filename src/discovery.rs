@@ -233,10 +233,22 @@ enum Creation {
 
 impl Creation {
     fn record(self, dir: &std::path::Path, id: Uuid) -> Result<Value> {
-        let mut report = serde_json::to_value(self)?;
+        let mut report = serde_json::to_value(&self)?;
         report["id"] = json!(id);
         report["retry"] = json!(false);
-        flow::save(dir, &report)?;
+        if matches!(self, Self::Uncertain) {
+            flow::save(dir, &report)?;
+        } else {
+            flow::save_result(dir, &mut report);
+            if report["status_write_failed"] == true {
+                report["code"] = json!("status_write_failed");
+                report["creation_id"] = json!(id);
+                report["detail"] = json!(
+                    "project created but receipt could not be saved, use the returned project ID and do not recreate"
+                );
+                return Err(diagnostics::JobReport(report).into());
+            }
+        }
         Ok(report)
     }
 }
@@ -265,10 +277,7 @@ fn create_once(
 ) -> Result<(Uuid, Value)> {
     page(b, "home", &Value::Null)?;
     b.call("Network.enable", json!({}))?;
-    let root = home()?;
-    let dir = root.join(id.to_string());
-    fs::create_dir(&dir).context("could not reserve project id")?;
-    crate::platform::sync_dir(root)?;
+    let dir = crate::batch::reserve_dir(id, None)?;
     Creation::Uncertain.record(&dir, id)?;
     if let Some(state) = state {
         flow::save(state, &json!({"creating":id}))?;

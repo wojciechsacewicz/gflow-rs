@@ -43,10 +43,17 @@ fn export_requests_validate_without_a_browser() {
         let v = invoke("plan", &job, want.is_some());
         if let Some(size) = want {
             assert_eq!(v["resolution"], size);
+            if mode == "video" && size == "4K" {
+                assert_eq!(v["next"], "set_max_credits");
+                assert_eq!(v["validated"], false);
+            }
             assert_eq!(v["submitted"], false);
         }
     }
     job["resolution"] = json!("8K");
+    fs::write(dir.join("existing.png"), "keep").unwrap();
+    job["out"] = json!(dir.join("existing.jpg"));
+    invoke("plan", &job, false);
     job["out"] = json!(dir.join("wrong.mp4"));
     invoke("run", &job, false);
     job["out"] = Value::Null;
@@ -67,6 +74,14 @@ fn export_requests_validate_without_a_browser() {
         serde_json::from_str::<Value>(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap(),
         cli_plan
     );
+    let mut incomplete = job.clone();
+    incomplete.as_object_mut().unwrap().remove("resolution");
+    invoke("plan", &incomplete, false);
+    let used = root.join(Uuid::new_v4().to_string());
+    fs::create_dir(&used).unwrap();
+    let mut reused = job.clone();
+    reused["id"] = json!(used.file_name().unwrap().to_str().unwrap());
+    invoke("plan", &reused, false);
     job["mode"] = json!("video");
     job["resolution"] = json!("4K");
     job["max_credits"] = json!(0);

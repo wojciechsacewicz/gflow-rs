@@ -88,6 +88,19 @@ fn batch(url: &str) -> bool {
             .is_some_and(|path| path.ends_with("/batchexecute"))
 }
 
+fn submit_count(url: &str) -> usize {
+    url.split_once('?')
+        .into_iter()
+        .flat_map(|(_, query)| form_urlencoded::parse(query.as_bytes()))
+        .filter(|(k, _)| k == "rpcids")
+        .map(|(_, ids)| {
+            ids.split(',')
+                .filter(|id| diagnostics::operation(id).is_some_and(|op| op.ends_with("_submit")))
+                .count()
+        })
+        .sum()
+}
+
 fn request_rpc(url: &str) -> Option<&str> {
     let mut ids = url
         .split_once('?')?
@@ -98,17 +111,58 @@ fn request_rpc(url: &str) -> Option<&str> {
     if ids.next().is_some() {
         return None;
     }
-    diagnostics::operation(id).map(|_| id)
+    let mut known = id
+        .split(',')
+        .flat_map(|part| part.split("%2C"))
+        .flat_map(|part| part.split("%2c"))
+        .filter(|id| diagnostics::operation(id).is_some());
+    let first = known.next()?;
+    let mut submits = std::iter::once(first)
+        .chain(known)
+        .filter(|id| diagnostics::operation(id).is_some_and(|op| op.ends_with("_submit")));
+    let chosen = submits.next().unwrap_or(first);
+    submits.next().is_none().then_some(chosen)
 }
 
 fn tracked_submit(request: &Value, project: Option<Uuid>) -> Option<&str> {
-    let id = request_rpc(request["url"].as_str()?)?;
+    let url = request["url"].as_str()?;
+    let id = request_rpc(url)?;
     if !diagnostics::operation(id)?.ends_with("_submit") {
         return None;
     }
-    request["postData"]
-        .as_str()?
-        .contains(&project?.to_string())
+    let body = request["postData"].as_str()?;
+    let project = project?.to_string();
+    let mut values = form_urlencoded::parse(body.as_bytes()).filter(|(k, _)| k == "f.req");
+    if let Some((_, raw)) = values.next() {
+        if values.next().is_some() {
+            return None;
+        }
+        let groups: Value = serde_json::from_str(&raw).ok()?;
+        let mut submits = groups
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_array)
+            .flatten()
+            .filter(|v| {
+                v[0].as_str()
+                    .and_then(diagnostics::operation)
+                    .is_some_and(|op| op.ends_with("_submit"))
+            });
+        let item = submits.next()?;
+        if item[0] != id || submits.next().is_some() {
+            return None;
+        }
+        let payload: Value = serde_json::from_str(item[1].as_str()?).ok()?;
+        fn contains(v: &Value, project: &str) -> bool {
+            match v {
+                Value::Array(a) => a.iter().any(|v| contains(v, project)),
+                Value::Object(o) => o.values().any(|v| contains(v, project)),
+                _ => v == project,
+            }
+        }
+        return contains(&payload, &project).then_some(id);
+    }
+    (body == project && !url.contains(',') && !url.to_ascii_lowercase().contains("%2c"))
         .then_some(id)
 }
 
@@ -145,6 +199,8 @@ pub struct Browser {
     socket: Transport,
     session: Value,
     seq: u64,
+    #[cfg(test)]
+    sent_bytes: usize,
     image: Option<ImageRequest>,
     pending: std::collections::HashMap<String, Reply>,
     pub submit_requests: usize,
@@ -215,6 +271,11 @@ impl Browser {
         Ok(())
     }
     fn spawn(mut cmd: Command, project: Option<Uuid>, mode: Mode, lock: fs::File) -> Result<Self> {
+        #[cfg(all(test, not(target_os = "linux")))]
+        ensure!(
+            mode == Mode::Headless && cmd.get_args().any(|arg| arg == "--headless"),
+            "desktop tests require headless Chrome"
+        );
         cmd.args(["--remote-debugging-pipe", "--window-size=1440,1080"])
             .stdin(Stdio::null());
         #[cfg(unix)]
@@ -250,6 +311,8 @@ impl Browser {
             socket,
             session: Value::Null,
             seq: 0,
+            #[cfg(test)]
+            sent_bytes: 0,
             image: None,
             pending: Default::default(),
             submit_requests: 0,
@@ -321,6 +384,44 @@ impl Browser {
         }
         bail!("Flow unavailable or signed out")
     }
+    pub fn check_before_submit(&mut self, video: bool) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            ensure!(
+                !self.pending.values().any(|r| r.status == 403),
+                "security challenge, inspect Flow"
+            );
+            ensure!(self.submit_requests == 0, "unexpected early submission");
+            if self.responses.is_empty() {
+                return Ok(());
+            }
+            for reply in std::mem::take(&mut self.responses) {
+                ensure!(reply.status != 403, "security challenge, inspect Flow");
+                if reply.status == 0 {
+                    continue;
+                }
+                let body = self.call_until(
+                    "Network.getResponseBody",
+                    json!({"requestId":reply.id}),
+                    deadline,
+                )?;
+                let text = body["body"]
+                    .as_str()
+                    .filter(|_| body["base64Encoded"] != true)
+                    .context("unreadable pre-submit response")?;
+                match diagnostics::inspect(text, reply.status, None, video, false, &mut Value::Null)
+                {
+                    Err(error) if security_stop(&error.to_string()) => return Err(error),
+                    Ok(rows) => ensure!(
+                        !rows.iter().any(diagnostics::is_submit),
+                        "unexpected early submission"
+                    ),
+                    _ => {}
+                }
+            }
+        }
+    }
+
     pub fn begin_capture(&mut self) {
         self.submit_requests = 0;
         self.pending.clear();
@@ -332,6 +433,10 @@ impl Browser {
     fn send(&mut self, request: &Value, deadline: Instant) -> Result<()> {
         let mut bytes = serde_json::to_vec(request)?;
         bytes.push(0);
+        #[cfg(test)]
+        {
+            self.sent_bytes += bytes.len();
+        }
         #[cfg(windows)]
         {
             self.socket.write(bytes, deadline)
@@ -470,12 +575,7 @@ impl Browser {
                 Some("Network.requestWillBeSent") if params["request"]["method"] == "POST" => {
                     if let Some(url) = params["request"]["url"].as_str().filter(|url| batch(url)) {
                         let rpc = request_rpc(url);
-                        if rpc
-                            .and_then(diagnostics::operation)
-                            .is_some_and(|op| op.ends_with("_submit"))
-                        {
-                            self.submit_requests += 1;
-                        }
+                        self.submit_requests += submit_count(url);
                         self.pending.insert(
                             id.into(),
                             Reply {
@@ -588,17 +688,50 @@ impl Browser {
         ensure!(r["exceptionDetails"].is_null(), "browser operation failed");
         Ok(r["result"]["value"].take())
     }
-    pub fn action(&mut self, op: &str, data: &Value) -> Result<Value> {
+    fn action_source(&self) -> String {
         let script = include_str!("flow.js");
         #[cfg(test)]
         let script = self.fixture.as_ref().map_or_else(
             || script.to_owned(),
             |f| script.replace("https://flow.google.com", &f.origin),
         );
+        format!(
+            "(op,data)=>({script})(op,data,{})",
+            include_str!("credits.js")
+        )
+    }
+
+    pub fn watch_grid(&mut self, project: Uuid, video: bool) -> Result<String> {
+        let expr = format!(
+            "()=>({})(\"grid\",{{project:{},poll:true,video:{video}}})",
+            self.action_source(),
+            json!(project)
+        );
+        let handle = self.call("Runtime.evaluate", json!({"expression":expr}))?;
+        Ok(handle["result"]["objectId"]
+            .as_str()
+            .context("cannot observe result grid")?
+            .to_owned())
+    }
+
+    pub fn read_grid(&mut self, handle: &str) -> Result<Value> {
+        let mut reply=self.call("Runtime.callFunctionOn",json!({"objectId":handle,"functionDeclaration":"function(){return this()}","returnByValue":true,"awaitPromise":true}))?;
+        ensure!(
+            reply["exceptionDetails"].is_null() && reply["result"]["value"]["tiles"].is_array()
+                || reply["result"]["value"]["error"].is_string(),
+            "result grid unavailable"
+        );
+        Self::action_result(reply["result"]["value"].take())
+    }
+
+    pub fn action(&mut self, op: &str, data: &Value) -> Result<Value> {
         let v = self.evaluate(
-            &format!("({script})({},{})", json!(op), data),
+            &format!("({})({},{})", self.action_source(), json!(op), data),
             op == "upload",
         )?;
+        Self::action_result(v)
+    }
+    fn action_result(v: Value) -> Result<Value> {
         if let Some(error) = v["error"].as_str() {
             bail!("Flow stopped: {error}")
         }

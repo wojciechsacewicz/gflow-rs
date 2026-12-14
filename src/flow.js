@@ -1,4 +1,4 @@
-async (op,j) => {
+async (op,j,parseCredits) => {
  const sleep = ms => new Promise(resolve => setTimeout(resolve,ms))
  const fail = error => {throw {error}}
  const visible = e => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden'
@@ -47,10 +47,7 @@ async (op,j) => {
  const quote=()=>{
    const entries=all('flow-credit-cost-label.settings-credit-cost',pane())
    if(entries.length!==1)return null
-   const raw=label(entries[0])
-   if(/[-+.,]\s*\d/.test(raw))return null
-   const parts=raw.match(/\d+/g)
-   return parts?.length===1?Number(parts[0]):null
+   return parseCredits(label(entries[0]),j.count).credits
  }
  try{
    if(op==='projects'){
@@ -66,8 +63,21 @@ async (op,j) => {
      return true
    }
    if(op==='grid'){
-     const tiles=all('flow-image-tile img[data-media-id]').map(e=>[e.dataset.mediaId,e.currentSrc||e.src])
-     return {tiles,pending:all('flow-pending-tile').length,failed:all('flow-error-tile,flow-failed-tile').length}
+     const pending=all('flow-pending-tile').length
+     const tiles=j.poll&&(pending||j.video)?[]:all('flow-image-tile img[data-media-id]')
+       .filter(e=>!j.poll||!window.__gflowErrors?.prior?.has(e.dataset.mediaId))
+       .map(e=>[e.dataset.mediaId,j.baseline?'':e.currentSrc||e.src])
+     const errors=all('flow-error-tile,flow-failed-tile')
+     const key=e=>e.dataset.mediaId||e.dataset.workflowId||e.querySelector('[data-media-id]')?.dataset.mediaId
+     if(j.baseline)window.__gflowErrors={prior:new Set(tiles.map(t=>t[0])),nodes:new WeakSet(errors),ids:new Set(errors.map(key).filter(Boolean))}
+     const baseline=window.__gflowErrors
+     const fresh=errors.filter(e=>key(e)?!baseline?.ids.has(key(e)):!baseline?.nodes.has(e))
+     const t=fresh.map(e=>e.innerText).join(' ')
+     return {tiles,pending,failed:fresh.length,
+       failure:{warning:/unusual activity|suspicious activity|captcha|verify your/i.test(t),
+         daily:/daily (usage )?(limit|quota)|limit for today|try again tomorrow/i.test(t),
+         limit:/limit|quota|capacity/i.test(t),policy:/policy|guidelines/i.test(t),
+         signin:/sign in/i.test(t),access:/permission|access denied/i.test(t)}}
    }
    if(op==='focus'){
      const bar=all('.glue-cookie-notification-bar')[0]
@@ -176,7 +186,7 @@ async (op,j) => {
    if(!match(picker()))fail('model changed')
    const credits=quote()
    await sleep(video?350:100)
-   if(quote()!==credits)fail('quote changed')
+   if(credits===null||quote()!==credits)fail('credit_guard: unreadable or changed quote')
    if(!match(picker())||!verify.every(test=>test()))fail('selection changed')
    return {credits,settings_checked:true}
  }catch(e){return {error:e.error||'unexpected composer state'}}

@@ -121,6 +121,22 @@ pub fn download(
     result
 }
 
+pub fn digest(path: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = platform::file().read(true).open(path)?;
+    ensure!(file.metadata()?.is_file(), "invalid media file");
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0; 128 * 1024];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    Ok(crate::hex_digest(&hash.finalize()))
+}
+
 pub fn inspect(target: &Path, aspect: &str, video: bool) -> Result<Value> {
     let (ext, w, h) = if video {
         let mut bytes = [0; 8];
@@ -176,6 +192,11 @@ pub fn inspect(target: &Path, aspect: &str, video: bool) -> Result<Value> {
             .map_err(|_| anyhow::anyhow!("invalid image data"))?;
         (ext, u64::from(decoded.width()), u64::from(decoded.height()))
     };
+    validate_dimensions(w, h, aspect)?;
+    Ok(json!({"ext":ext,"width":w,"height":h,"sha256":digest(target)?}))
+}
+
+pub fn validate_dimensions(w: u64, h: u64, aspect: &str) -> Result<()> {
     ensure!(w > 0 && h > 0, "invalid dimensions");
     if !aspect.is_empty() {
         let (a, b) = aspect.split_once(':').context("invalid aspect")?;
@@ -185,7 +206,7 @@ pub fn inspect(target: &Path, aspect: &str, video: bool) -> Result<Value> {
             "unexpected media aspect"
         );
     }
-    Ok(json!({"ext":ext,"width":w,"height":h}))
+    Ok(())
 }
 
 fn finalize(source: &Path, target: &Path, aspect: &str, video: bool) -> Result<Value> {
@@ -210,6 +231,7 @@ pub fn collect(
     dir: &Path,
     before: &Value,
     diagnostics: &mut Value,
+    grid: &str,
 ) -> Result<Value> {
     let start = Instant::now();
     let mut capture = Capture::new(job, before)?;
@@ -219,9 +241,16 @@ pub fn collect(
     let mut seen_reply = false;
     let mut last_activity = start;
     let limit = Duration::from_secs(if job.duration.is_some() { 600 } else { 180 });
+    let mut reads = 0u32;
     while start.elapsed() < limit {
-        b.await_reply(Duration::from_millis(120))?;
-        let ui = b.action("grid", &json!({"project":job.project}));
+        b.await_reply(Duration::from_millis(if job.duration.is_some() {
+            1500
+        } else {
+            800
+        }))?;
+        reads += 1;
+        diagnostics["grid_reads"] = json!(reads);
+        let ui = b.read_grid(grid);
         let mut batches = Vec::new();
         let mut failure = None;
         while !b.responses.is_empty() {
@@ -232,7 +261,11 @@ pub fn collect(
                     match b.call("Network.getResponseBody", json!({"requestId":reply.id})) {
                         Ok(body) => body,
                         Err(error) => {
-                            failure = Some(error);
+                            if reply.matched || security_stop(&error.to_string()) {
+                                failure = Some(error);
+                            } else {
+                                diagnostics["unreadable"] = json!({"http_status":reply.status});
+                            }
                             continue;
                         }
                     }
@@ -260,23 +293,29 @@ pub fn collect(
                         diagnostics["response"] = issue;
                         return Err(error);
                     }
-                    Err(error)
-                        if !issue["rpc"].is_null()
-                            || reply
-                                .rpc
-                                .as_deref()
-                                .and_then(diagnostics::operation)
-                                .is_some_and(|op| {
-                                    diagnostics::matches_mode(op, job.duration.is_some())
-                                }) =>
-                    {
-                        diagnostics["response"] = issue;
-                        failure = Some(error);
+                    Err(error) => {
+                        if reply.matched {
+                            diagnostics["response"] = issue;
+                            failure = Some(error);
+                        } else {
+                            diagnostics["unattributed_response"] = issue;
+                        }
                         continue;
                     }
-                    Err(_) => continue,
                     Ok(frames) => frames,
                 };
+                if !issue.is_null() {
+                    if reply.matched
+                        && issue["rpc"]
+                            .as_str()
+                            .is_some_and(|id| Some(id) == reply.rpc.as_deref())
+                    {
+                        diagnostics["response"] = issue;
+                        failure = Some(anyhow::anyhow!("Flow operation failed, check job status"));
+                    } else {
+                        diagnostics["unattributed_response"] = issue;
+                    }
+                }
                 if frames.is_empty() {
                     if let Some(rpc) = reply.rpc.as_deref()
                         && let Some(op) = diagnostics::operation(rpc)
@@ -297,9 +336,6 @@ pub fn collect(
         if ui.as_ref().is_err_and(|e| security_stop(&e.to_string())) {
             return ui;
         }
-        if let Some(error) = failure {
-            return Err(error);
-        }
         ensure!(
             b.submit_requests <= 1,
             "ambiguous submit requests, inspect Flow"
@@ -315,17 +351,29 @@ pub fn collect(
             )?;
         }
         let metadata = capture.metadata();
+        capture.report(diagnostics);
         if previous_ids != metadata {
             catalog::record(job, dir, metadata)?;
         }
-        capture.report(diagnostics);
+        if let Some(error) = failure {
+            return Err(error);
+        }
         let ui = ui?;
         if ui["failed"].as_u64() > before["failed"].as_u64() {
-            let msg=b.eval(r#"(()=>{const e=document.querySelector('flow-error-tile,flow-failed-tile');const t=e?.innerText||'';return {warning:/unusual activity|suspicious activity|captcha|verify your/i.test(t),limit:/limit|quota|capacity/i.test(t),policy:/policy|guidelines/i.test(t),signin:/sign in/i.test(t),icons:[...(e?.querySelectorAll('mat-icon')||[])].map(e=>e.textContent).filter(v=>/^[a-z_]{1,32}$/.test(v))}})()"#)?;
+            let msg = &ui["failure"];
+            if msg["access"] == true && msg["warning"] != true {
+                diagnostics["response"] = json!({"reason":"permission_denied","source":"grid"});
+                bail!("Flow access denied")
+            }
             if msg["warning"] == true {
                 bail!("security challenge, check Flow before trying again")
             }
+            if msg["daily"] == true {
+                diagnostics["response"] = json!({"reason":"model_daily_quota","source":"grid"});
+                bail!("Flow daily limit reached")
+            }
             if msg["limit"] == true {
+                diagnostics["response"] = json!({"reason":"quota_exceeded","source":"grid"});
                 bail!("Flow limit reached")
             }
             if msg["policy"] == true {
@@ -358,30 +406,43 @@ pub fn collect(
     if capture.needs_editor(true) {
         diagnostics["phase"] = json!("editor_recovery");
         capture.recover_video(b)?;
+        capture.report(diagnostics);
         catalog::record(job, dir, capture.metadata())?;
         diagnostics["editor_recovery"] = json!(true);
     }
-    let results = capture.finish()?;
+    let identified = capture.metadata();
     diagnostics["phase"] = json!("download");
+    let results = capture.finish()?;
     let generation = start.elapsed().as_millis();
     let mut verified = vec![];
     for (asset, url) in results {
         let id = asset.media_id;
-        let file = save_result(
+        let result = save_result(
             b,
             &url,
             &dir.join(format!("{id}.part")),
             job.aspect.as_deref().context("missing aspect")?,
             job.duration.is_some(),
             asset.bytes,
-        )?;
-        verified.push((file, asset));
+        );
+        match result {
+            Ok(file) => verified.push((file, asset)),
+            Err(error) => {
+                if !verified.is_empty() {
+                    diagnostics["saved_files"] = json!(catalog::deliver(verified, None)?);
+                }
+                return Err(error);
+            }
+        }
     }
     diagnostics["phase"] = json!("publish");
     let outputs = catalog::deliver(verified, job.out.as_deref())?;
-    Ok(
-        json!({"id":job.id,"grid_recovery":grid_recovery,"result_wait_ms":generation,"download_ms":start.elapsed().as_millis()-generation,"state":catalog::delivery(outputs.len(),job.count.unwrap()),"files":outputs,"retry":false}),
-    )
+    let mut report = json!({"id":job.id,"grid_recovery":grid_recovery,"result_wait_ms":generation,"download_ms":start.elapsed().as_millis()-generation,"state":catalog::delivery(outputs.len(),job.count.unwrap()),"files":outputs,"retry":false});
+    catalog::classify_partial(&mut report, &identified);
+    if report["state"] == "delivery_failed" {
+        return Err(diagnostics::JobReport(report).into());
+    }
+    Ok(report)
 }
 
 #[test]

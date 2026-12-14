@@ -65,8 +65,37 @@ pub fn remember(id: Uuid) -> Result<()> {
     flow::save(&state()?, &json!({"project":id}))
 }
 
-pub fn open(mode: Mode, submit: bool, bound: bool) -> Result<Browser> {
-    if let Some(id) = previous()? {
+pub fn open(mode: Mode, submit: bool, bound: bool, batch_id: Option<Uuid>) -> Result<Browser> {
+    if let Some(batch_id) = batch_id {
+        if let Some(id) = batch::default_project(batch_id)? {
+            match Browser::open(Some(id), mode) {
+                Ok(browser) => return Ok(browser),
+                Err(error)
+                    if submit
+                        && !bound
+                        && error.is::<Missing>()
+                        && batch::is_automatic_single(batch_id)? =>
+                {
+                    batch::bind_project(batch_id, id, Uuid::nil())?;
+                }
+                Err(error) => return Err(error),
+            }
+        } else if submit
+            && !bound
+            && batch::is_automatic_single(batch_id)?
+            && let Some(id) = previous()?
+        {
+            ensure!(!id.is_nil(), "invalid saved project");
+            match Browser::open(Some(id), mode) {
+                Ok(browser) => {
+                    batch::bind_project(batch_id, Uuid::nil(), id)?;
+                    return Ok(browser);
+                }
+                Err(error) if error.is::<Missing>() => {}
+                Err(error) => return Err(error),
+            }
+        }
+    } else if let Some(id) = previous()? {
         ensure!(!id.is_nil(), "invalid saved project");
         match Browser::open(Some(id), mode) {
             Ok(b) => return Ok(b),
@@ -81,6 +110,9 @@ pub fn open(mode: Mode, submit: bool, bound: bool) -> Result<Browser> {
     let mut b = Browser::open(None, mode)?;
     let id = Uuid::new_v4();
     let project = discovery::create_default(&mut b, id, &state()?)?;
+    if let Some(batch_id) = batch_id {
+        batch::bind_project(batch_id, Uuid::nil(), project)?;
+    }
     remember(project)?;
     let url = format!("https://flow.google.com/project/{project}");
     if b.eval("location.href")? != url {

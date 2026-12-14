@@ -1,4 +1,4 @@
-async (step, job) => {
+async (step, job, parseCredits) => {
   const box = 'flow-edit-video-prompt-box'
   const pane = '.cdk-overlay-pane flow-prompt-box-settings'
   const trigger = box + ' button.settings-trigger-button'
@@ -57,11 +57,9 @@ async (step, job) => {
   const quote = () => {
     const labels=all(edit ? box+' flow-credit-cost-label' : pane+' flow-credit-cost-label')
     if(labels.length!==1)return null
-    const text=labels[0].innerText.trim()
-    const parts=text.match(/\d+/g)
-    if(parts?.length!==1 || /[-+.,]\s*\d/.test(text)) return null
-    const n=Number(parts[0])
-    return Number.isSafeInteger(n) ? n : null
+    const node=labels[0].cloneNode(true)
+    node.querySelectorAll('mat-icon,.google-symbols').forEach(e=>e.remove())
+    return parseCredits(node.textContent).credits
   }
   const durationMatches = () => {
     const input=requireOne(slider)

@@ -10,9 +10,9 @@ fn image_link(node: &Value, media_id: Uuid) -> Option<String> {
     media::walk(node, &mut rows);
     let mut source = None;
     for row in rows {
-        if uuid(&row[0]).is_some()
+        if uuid(&row[0]).is_some_and(|id| id != media_id)
             && uuid(&row[1]).is_some()
-            && uuid(&row[2]).is_some_and(|id| id != media_id)
+            && uuid(&row[2]).is_some()
         {
             return None;
         }
@@ -44,6 +44,7 @@ pub(crate) struct Capture<'a> {
     evidence: Evidence,
     excluded: HashSet<Uuid>,
     named: HashSet<Uuid>,
+    submitted_media: HashSet<Uuid>,
     known: BTreeMap<Uuid, Asset>,
     ready: HashSet<Uuid>,
     results: BTreeMap<Uuid, String>,
@@ -64,6 +65,7 @@ impl<'a> Capture<'a> {
             excluded,
             evidence: Evidence::AwaitingSubmit,
             named: HashSet::new(),
+            submitted_media: HashSet::new(),
             known: BTreeMap::new(),
             ready: HashSet::new(),
             results: BTreeMap::new(),
@@ -125,13 +127,21 @@ impl<'a> Capture<'a> {
             let mut nodes = vec![];
             media::walk(&payload, &mut nodes);
             if rpc == "Z9cAtf" {
-                self.named.extend(
-                    nodes
-                        .iter()
-                        .flat_map(|node| node.as_array().into_iter().flatten())
-                        .filter_map(uuid)
-                        .filter(|id| !self.excluded.contains(id)),
-                );
+                for entry in payload.as_array().into_iter().flatten() {
+                    if entry[0].as_array().is_some_and(|pair| pair.len() == 2)
+                        && uuid(&entry[0][1]) == Some(self.job.project)
+                        && let Some(id) = uuid(&entry[0][0])
+                        && !self.excluded.contains(&id)
+                    {
+                        self.submitted_media.insert(id);
+                    }
+                    if entry.as_array().is_some_and(|a| a.len() == 1)
+                        && let Some(id) = uuid(&entry[0])
+                        && !self.excluded.contains(&id)
+                    {
+                        self.named.insert(id);
+                    }
+                }
             }
             for &node in &nodes {
                 if self.job.duration.is_some() {
@@ -183,10 +193,23 @@ impl<'a> Capture<'a> {
                     if uuid(&ids[1]) != Some(self.job.project) {
                         continue;
                     }
-                    if let (Some(workflow), Some(media)) = (uuid(&ids[0]), uuid(&ids[2]))
-                        && (self.named.contains(&media) || self.named.contains(&workflow))
-                        && self.identify(media, workflow)?
-                        && let Some(url) = image_link(node, media)
+                    let (Some(media), Some(workflow)) = (uuid(&ids[0]), uuid(&ids[2])) else {
+                        continue;
+                    };
+                    if rpc == "Z9cAtf" {
+                        self.named.insert(workflow);
+                    } else if !self.submitted_media.contains(&media)
+                        && !self.named.contains(&media)
+                        && !self.named.contains(&workflow)
+                    {
+                        continue;
+                    }
+                    let link = image_link(node, media);
+                    if rpc == "Z9cAtf" && link.is_none() {
+                        continue;
+                    }
+                    if self.identify(media, workflow)?
+                        && let Some(url) = link
                     {
                         self.results.insert(media, url);
                     }
@@ -285,7 +308,7 @@ fn grid_never_attributes_unrelated_media() -> Result<()> {
     let frame = json!([
         "wrb.fr",
         "Z9cAtf",
-        json!([[workflow, project, media]]).to_string()
+        json!([[workflow], ["metadata", [other]]]).to_string()
     ]);
     let mut capture = Capture::new(&job, &json!({"tiles":[]}))?;
     assert!(!capture.grid(&tile(other))?);
@@ -296,7 +319,7 @@ fn grid_never_attributes_unrelated_media() -> Result<()> {
             "wrb.fr",
             "iFxMud",
             json!([
-                [workflow, project, media],
+                [media, project, workflow],
                 [
                     Uuid::new_v4(),
                     project,
@@ -308,10 +331,45 @@ fn grid_never_attributes_unrelated_media() -> Result<()> {
         ])],
         None,
     )?;
+    assert_eq!(capture.metadata()[0].workflow_id, Some(workflow));
     assert!(!capture.grid(&tile(other))?);
     assert!(!capture.complete());
     assert!(capture.grid(&tile(media))?);
     assert_eq!(capture.finish()?[0].0.media_id, media);
+    let mut capture = Capture::new(&job, &json!({"tiles":[]}))?;
+    let reply = |rpc: &str, data: Value| json!(["wrb.fr", rpc, data.to_string()]);
+    capture.observe(
+        &[reply(
+            "Z9cAtf",
+            json!([[[media, project], 1], [[other, Uuid::new_v4()], 1]]),
+        )],
+        Some("Z9cAtf"),
+    )?;
+    capture.observe(
+        &[reply(
+            "iFxMud",
+            json!([[[[media, project, workflow], 2, null]]]),
+        )],
+        None,
+    )?;
+    assert!(!capture.complete());
+    let done = |id: Uuid, w: Uuid| {
+        json!([
+            [id, project, w],
+            3,
+            [["https://lh3.googleusercontent.com/asb/example", [768, 1376]]]
+        ])
+    };
+    capture.observe(
+        &[reply(
+            "iFxMud",
+            json!([[done(other, media), done(media, workflow)]]),
+        )],
+        None,
+    )?;
+    let result = capture.finish()?;
+    assert_eq!(result[0].0.media_id, media);
+    assert_eq!(result[0].0.workflow_id, Some(workflow));
     Ok(())
 }
 

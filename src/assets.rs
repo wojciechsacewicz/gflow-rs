@@ -31,9 +31,16 @@ impl Request {
     }
 }
 
-pub fn validate_upload(input: &Value) -> Result<()> {
+pub fn validate_reference(path: &Path) -> Result<String> {
+    Ok(upload::Image::read(path, None)?.digest)
+}
+
+pub fn validate_upload_fields(input: &Value) -> Result<()> {
+    Request::parse(input).map(drop)
+}
+pub fn validate_upload(input: &Value) -> Result<String> {
     let request = Request::parse(input)?;
-    upload::preflight(&request.path)
+    validate_reference(&request.path)
 }
 
 #[derive(Serialize)]
@@ -43,12 +50,11 @@ enum UploadState {
     Uploaded { media_id: Uuid },
 }
 
-pub fn upload(b: &mut Browser, input: &Value) -> Result<Value> {
+pub fn upload(b: &mut Browser, input: &Value, digest: &str) -> Result<Value> {
     let request = Request::parse(input)?;
     ensure!(b.project == Some(request.project), "wrong project");
-    let image = upload::Image::read(&request.path)?;
-    let dir = home()?.join(request.id.to_string());
-    std::fs::create_dir(&dir).context("could not reserve upload id")?;
+    let image = upload::Image::read(&request.path, Some(digest))?;
+    let dir = crate::batch::reserve_dir(request.id, None)?;
     let report = |state: UploadState| -> Result<Value> {
         let mut status = serde_json::to_value(state)?;
         status["project"] = json!(request.project);
@@ -64,29 +70,34 @@ pub fn upload(b: &mut Browser, input: &Value) -> Result<Value> {
             let mut receipt = report(UploadState::UploadUncertain)?;
             receipt["detail"] = json!(format!("{err:#}"));
             receipt["next"] = json!("inspect_project");
-            flow::save(&dir, &receipt)?;
+            flow::save_result(&dir, &mut receipt);
             return Err(crate::diagnostics::JobReport(receipt).into());
         }
     };
-    let result = report(UploadState::Uploaded { media_id })?;
-    flow::save(&dir, &result)?;
+    let mut result = report(UploadState::Uploaded { media_id })?;
+    flow::save_result(&dir, &mut result);
     Ok(result)
 }
 
 enum Asset<'a> {
-    Local(&'a Path),
+    Local(&'a Path, &'a str),
     Saved(Uuid),
     Character(&'a str),
 }
 
 pub fn attach(b: &mut Browser, job: &Job, dir: &Path) -> Result<Value> {
+    ensure!(
+        job.frames.len() + job.refs.len() == job.digests.len(),
+        "missing reference validation"
+    );
     let frame = !job.frames.is_empty() || !job.frame_ids.is_empty();
     let mut previous = json!([]);
     for asset in job
         .frames
         .iter()
         .chain(&job.refs)
-        .map(|path| Asset::Local(path))
+        .zip(&job.digests)
+        .map(|(path, digest)| Asset::Local(path, digest))
         .chain(
             job.frame_ids
                 .iter()
@@ -102,7 +113,9 @@ pub fn attach(b: &mut Browser, job: &Job, dir: &Path) -> Result<Value> {
         };
         let target = match asset {
             Asset::Character(name) => json!({"character":name.trim()}),
-            Asset::Local(path) => saved(upload::Image::read(path)?.send(b, dir, job.project)?)?,
+            Asset::Local(path, digest) => {
+                saved(upload::Image::read(path, Some(digest))?.send(b, dir, job.project)?)?
+            }
             Asset::Saved(id) => saved(id)?,
         };
         let request =
