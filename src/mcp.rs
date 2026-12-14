@@ -38,9 +38,9 @@ const TOOLS: &[Tool] = &[
     tool("projects", "Read visible project IDs.", "", ""),
     tool(
         "project_create",
-        "Create and name a project once. Requires an unused job ID.",
+        "Create and name a project once.",
         "id name",
-        "id name",
+        "name",
     ),
     tool("credits", "Read the Flow credit balance.", "", ""),
     tool(
@@ -55,53 +55,48 @@ const TOOLS: &[Tool] = &[
         "mode project model references",
         "mode project",
     ),
-    tool(
-        "plan",
-        "Validate a job offline.",
-        "mode",
-        "mode project prompt",
-    ),
+    tool("plan", "Validate a job offline.", "mode", "mode prompt"),
     tool(
         "check",
         "Apply settings and read a quote without attaching files or submitting.",
         "mode",
-        "mode project prompt",
+        "mode prompt",
     ),
     tool(
         "image",
         "Submit once, only at zero credits. Use status after a lost reply.",
         "",
-        "project id prompt",
+        "prompt",
     ),
     tool(
         "video",
         "Submit once within the owner's video budget.",
         "",
-        "project id prompt max_credits",
+        "prompt",
     ),
     tool("status", "Read a saved local job report.", "id", "id"),
     tool(
         "upload",
         "Upload a local image to the selected project.",
         "project id path",
-        "project id path",
+        "project path",
     ),
     tool("library", "List locally recorded media IDs.", "project", ""),
     tool(
         "download",
         "Retrieve media by project and ID. Supply mode and aspect for uncatalogued IDs.",
         "project media_id mode aspect out",
-        "project media_id",
+        "media_id",
     ),
     tool(
         "recover",
         "Retrieve known results without resubmitting a job.",
         "project id out",
-        "project id",
+        "id",
     ),
     tool(
         "upscale",
-        "Plan, inspect available exports or run a single size. Run requires id and resolution.",
+        "Plan, inspect available exports or run a single size. Run requires resolution.",
         "action mode project media_id id resolution max_credits out allow_unpriced",
         "action mode project media_id",
     ),
@@ -109,7 +104,7 @@ const TOOLS: &[Tool] = &[
         "batch",
         "Plan jobs with a total credit cap. Use start for background work. Run blocks this connection. Status and cancel take only id.",
         "action id max_credits jobs",
-        "action id",
+        "action",
     ),
     tool(
         "clip",
@@ -133,7 +128,7 @@ fn schema(key: &str, name: &str) -> Value {
         "allow_unpriced" => {
             json!({"type":"boolean","description":"Only with owner approval for an included export lacking a quote. Never for 4K video."})
         }
-        "live" | "references" => json!({"type":"boolean"}),
+        "wait" | "live" | "references" => json!({"type":"boolean"}),
         "refs" | "frames" | "characters" | "layers" => {
             json!({"type":"array","items":{"type":"string"}})
         }
@@ -141,7 +136,7 @@ fn schema(key: &str, name: &str) -> Value {
             json!({"type":"array","items":{"type":"string","format":"uuid"}})
         }
         "jobs" => {
-            json!({"type":"array","minItems":1,"items":object("row","mode","id project mode prompt")})
+            json!({"type":"array","minItems":1,"items":object("row","mode","mode prompt")})
         }
         "action" => json!({"type":"string","enum":match name {
             "upscale"=> &["plan","options","run"][..],
@@ -165,6 +160,9 @@ fn object(name: &str, fields: &str, required: &str) -> Value {
         props[key] = schema(key, name)
     }
     let mut shape = json!({"type":"object","required":required.split_whitespace().collect::<Vec<_>>(),"additionalProperties":false});
+    if matches!(name, "image" | "video") {
+        props["wait"] = schema("wait", name);
+    }
     shape["properties"] = props;
     shape
 }

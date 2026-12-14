@@ -36,9 +36,8 @@ fn recover_a_real_cached_image_without_a_browser_or_resubmission() {
     image::RgbImage::new(320, 180).save(&source).unwrap();
     let list = invoke(&home, "library", &json!({"project":project}), true);
     assert_eq!(list["items"][0]["media_id"], json!(media_id));
-    let out = home.join("exports");
-    fs::create_dir(&out).unwrap();
-    let job = json!({"project":project,"id":id,"out":"exports"});
+    let out = home.join("new/exports");
+    let job = json!({"id":id,"out":"new/exports"});
     let receipt = invoke(&home, "recover", &job, true);
     assert_eq!(receipt["state"], "complete");
     assert_eq!(receipt["submitted"], false);
@@ -60,7 +59,7 @@ fn recover_a_real_cached_image_without_a_browser_or_resubmission() {
         &json!({"project":Uuid::new_v4(),"id":id}),
         false,
     );
-    let request = json!({"project":project,"media_id":media_id,"out":"poster.png"});
+    let request = json!({"media_id":media_id,"out":"poster.png"});
     let file = invoke(&home, "download", &request, true);
     assert_eq!(file["files"][0]["width"], 320);
     fs::write(home.join("poster.png"), b"mine").unwrap();

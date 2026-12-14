@@ -12,7 +12,7 @@ For video, Flow can identify the clip before sending its download link. Once eve
 
 ## Pick the destination
 
-Set `out` in the job JSON. For one result, use an existing directory or a new file path such as `renders/poster.jpg`. For multiple results, use an existing directory. The CLI names each file in that directory after its media ID. Relative paths start in the caller's working directory. MCP paths start in the server's working directory.
+Set `out` in the job JSON. For one result, use a directory or a new file path such as `renders/poster.jpg`. For multiple results, use a directory. Missing parent directories are created at execution. A new path without an extension is treated as a directory. The CLI names each file in that directory after its media ID. Relative paths start in the caller's working directory. MCP paths start in the server's working directory.
 
 Choose a directory if you don't know the format. For images, the CLI adjusts a mismatched image suffix to the verified format. For example, a JPEG requested as `poster.png` is saved as `poster.jpg`. Read `files[].path` for the actual destination. The CLI preserves the original bytes and refuses to replace either existing file. Local results stay in private storage even if the destination fails. A failed copy can follow a successful generation. Use a fresh destination and recover instead of submitting another job.
 
@@ -28,7 +28,7 @@ Each entry includes the job ID, project, media ID, mode, aspect and private cach
 
 ## Recover a job
 
-A completed image or video reply omits diagnostic details. Read `status ID` to see them. If a job returns `delivery_failed` with `next: "recover"`, use the original project and job ID with a fresh destination. Never submit the prompt again to fix a download.
+A completed image or video reply omits diagnostic details. Read `status ID` to see them. If a job returns `delivery_failed` with `next: "recover"`, use the original job ID with a fresh destination. Never submit the prompt again to fix a download.
 
 ```sh
 mkdir -p renders
@@ -43,6 +43,6 @@ The CLI verifies cached files first. When no local file exists, it needs an acti
 printf '{"project":"%s","media_id":"%s","mode":"image","aspect":"16:9","out":"renders"}\n' "$PROJECT" "$MEDIA_ID" | gflow-rs download
 ```
 
-For a known ID the mode and aspect are optional. For other IDs include both. Choose `image` or `video`. If multiple jobs name the same media ID, recover by job to identify the version. The same JSON objects work with the `library`, `recover` and `download` MCP tools.
+For a known ID, project, mode and aspect are optional. Recovery infers the project from the job record. For other IDs include both. Choose `image` or `video`. If multiple jobs name the same media ID, recover by job to identify the version. The same JSON objects work with the `library`, `recover` and `download` MCP tools.
 
 The remote path requires the exact image ID on a currently rendered project tile. A virtualized grid may hide older images. Clip retrieval requires the editor's record to identify the project, media, version and byte length. Changed layouts, missing IDs or a security challenge can stop delivery. These remote paths still need verification against a live project. The catalog never stores signed delivery URLs.

@@ -90,13 +90,9 @@ impl Manifest {
         for (index, row) in queue.jobs.iter().enumerate().skip(queue.completed) {
             let (job, _) = crate::parse(&row.mode, inputs[index].clone(), browser)
                 .with_context(|| format!("batch row {}", index + 1))?;
-            if let Some(path) = job.out.filter(|p| !p.is_dir()) {
+            if let Some(path) = job.out.filter(|p| !catalog::directory_target(p)) {
                 let name = path.file_name().context("invalid batch output file name")?;
-                let parent = std::env::current_dir()?
-                    .join(&path)
-                    .parent()
-                    .context("invalid batch output path")?
-                    .canonicalize()?;
+                let parent = catalog::output_parent(&path)?;
                 ensure!(
                     outputs.insert(parent.join(name)),
                     "duplicate batch output file"
@@ -114,12 +110,7 @@ impl Manifest {
             queue.resume()?;
             if queue.state == Phase::Ready {
                 Self::validate(queue, &self.inputs)?;
-                let limit = budget();
                 for row in &queue.jobs[queue.completed..] {
-                    ensure!(
-                        row.max_credits <= limit,
-                        "credit_guard: row exceeds process budget"
-                    );
                     ensure_owner(row.id, None)?;
                     ensure!(
                         !root.join(row.id.to_string()).try_exists()?,
@@ -161,6 +152,12 @@ impl Manifest {
                 Ok(value) => Some(value),
                 Err(err) => err.downcast_ref::<diagnostics::JobReport>().map(|r| &r.0),
             };
+            if let Err(error) = &result
+                && self.queue.state == Phase::Dispatching
+            {
+                let report = response(Err(anyhow::anyhow!("{error:#}")));
+                store.record_failure(row.id, &report)?;
+            }
             let complete = store.change(&mut self.queue, false, |q| q.settle_report(receipt))?;
             if self.queue.state == Phase::DeliveryFailed {
                 return Err(self.queue.stop("recover the failed row by job id"));
@@ -270,7 +267,59 @@ pub fn before_submit(job_id: Uuid, batch_id: Option<Uuid>) -> Result<()> {
     Ok(())
 }
 
-pub fn run(args: &[&str], input: Value) -> Result<Value> {
+fn row_id(batch: Uuid, index: usize) -> Uuid {
+    let digest = Sha256::new()
+        .chain_update(batch.as_bytes())
+        .chain_update((index as u64).to_be_bytes())
+        .finalize();
+    uuid::Builder::from_custom_bytes(digest[..16].try_into().unwrap()).into_uuid()
+}
+
+fn defaults(input: &mut Value) -> Result<()> {
+    let id = request::ensure_id(input)?;
+    let mut total = 0u32;
+    let jobs = input["jobs"].as_array_mut().context("expected jobs")?;
+    for (index, row) in jobs.iter_mut().enumerate() {
+        let kind = row["mode"]
+            .as_str()
+            .context("expected row mode")?
+            .to_owned();
+        request::generation(&kind, row)?;
+        if row.get("id").is_none() {
+            row["id"] = json!(row_id(id, index));
+        }
+        let limit: u32 =
+            serde_json::from_value(row.get("max_credits").cloned().unwrap_or(json!(0)))?;
+        total = total
+            .checked_add(limit)
+            .context("credit_guard: batch limit overflow")?;
+    }
+    if let Some(cap) = request::configured_budget()? {
+        ensure!(
+            total <= cap,
+            "credit_guard: batch exceeds GFLOW_RS_VIDEO_BUDGET"
+        );
+    }
+    if input.get("max_credits").is_none() {
+        input["max_credits"] = json!(total);
+    }
+    Ok(())
+}
+
+pub fn single(kind: &str, mut input: Value) -> Result<Value> {
+    ensure!(input.get("mode").is_none(), "unexpected mode");
+    input["mode"] = json!(kind);
+    let id = request::ensure_id(&mut input)?;
+    let mut manifest = json!({"id":row_id(id,0),"jobs":[input]});
+    defaults(&mut manifest)?;
+    let batch = start(manifest)?;
+    Ok(json!({"id":id,"batch_id":batch["id"],"state":batch["state"],"retry":false}))
+}
+
+pub fn run(args: &[&str], mut input: Value) -> Result<Value> {
+    if matches!(args, ["batch", "plan" | "run" | "start"]) {
+        defaults(&mut input)?;
+    }
     match args {
         ["batch", "plan"] => {
             let plan = Manifest::parse(input)?;

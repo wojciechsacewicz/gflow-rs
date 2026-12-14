@@ -74,7 +74,21 @@ fn route_owned(args: &[&str], mut input: Value, owner: Option<Uuid>) -> Result<V
         }
     }
     Operation::prepare(args, &input, Mode::configured()?, owner)?;
-    worker::send(args, input, owner)
+    if matches!(args, ["image" | "video"] | ["upscale", "run"])
+        && let Some(path) = input["out"].as_str()
+    {
+        catalog::prepare_output(std::path::Path::new(path))?;
+    }
+    let id = input.get("id").cloned();
+    worker::send(args, input, owner).map_err(|error| {
+        if let Some(id) = id {
+            let mut report = response(Err(error));
+            report["id"] = id;
+            diagnostics::JobReport(report).into()
+        } else {
+            error
+        }
+    })
 }
 
 enum Operation {
@@ -145,20 +159,13 @@ impl Operation {
                     fresh(input)?;
                     batch::ensure_owner(field_id(input, "id")?, None)?;
                     let cap = input["max_credits"].as_u64().unwrap_or(0);
-                    ensure!(cap > 0 && cap <= u64::from(budget()), "credit_guard");
+                    ensure!(cap > 0, "credit_guard");
                 }
                 Self::Clip(project()?, submit)
             }
             ["check", kind] | [kind] if MODES.contains(kind) => {
                 let submit = args.len() == 1;
                 if submit {
-                    if *kind == "video" {
-                        ensure!(budget() > 0, "credit_guard");
-                    }
-                    ensure!(
-                        input.get("id").is_some(),
-                        "submission requires a unique id UUID"
-                    );
                     fresh(input)?;
                 }
                 let (mut job, plan) = parse(kind, input.clone(), mode)?;
@@ -168,8 +175,8 @@ impl Operation {
                 }
                 if submit && *kind == "video" {
                     ensure!(
-                        job.max_credits > 0 && job.max_credits <= budget(),
-                        "credit_guard"
+                        job.max_credits > 0,
+                        "credit_guard: set max_credits or GFLOW_RS_VIDEO_BUDGET"
                     );
                 }
                 Self::Generate {
@@ -187,6 +194,15 @@ impl Operation {
             Self::Projects => None,
             Self::Balance => return Browser::credits(mode),
             Self::Discover(id) => *id,
+            Self::Generate { job, submit, .. } if job.project.is_nil() => {
+                return project::open(
+                    mode,
+                    *submit,
+                    !job.ref_ids.is_empty()
+                        || !job.characters.is_empty()
+                        || !job.frame_ids.is_empty(),
+                );
+            }
             Self::Generate { job, .. } => Some(job.project),
             Self::Export(id, _)
             | Self::Upload(id)
@@ -222,7 +238,19 @@ pub fn execute(
             flow::close_settings(b)?;
             models
         }
-        Operation::Generate { job, plan, submit } => flow::execute(b, *job, plan, submit, start)?,
+        Operation::Generate {
+            mut job,
+            mut plan,
+            submit,
+        } => {
+            let id = b.project.context("missing generation project")?;
+            job.project = id;
+            plan["project"] = json!(id);
+            if submit {
+                project::remember(id)?;
+            }
+            flow::execute(b, *job, plan, submit, start)?
+        }
         Operation::Export(_, submit) => export::run(b, &input, submit)?,
         Operation::Upload(_) => assets::upload(b, &input)?,
         Operation::Fetch(_) => catalog::remote(b, args, &input)?,

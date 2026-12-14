@@ -99,8 +99,8 @@ impl Request {
 
         if self.billed() {
             ensure!(
-                self.max_credits > 0 && self.max_credits <= budget(),
-                "credit_guard: 4K video requires explicit caps"
+                self.max_credits > 0,
+                "credit_guard: 4K video requires a credit limit"
             );
         }
         let dir = home()?.join(id.to_string());

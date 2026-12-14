@@ -148,10 +148,20 @@ impl Store {
         })
     }
 
+    pub fn record_failure(&self, id: Uuid, report: &Value) -> Result<()> {
+        self.save(
+            "failure.json",
+            &json!({"id":id,"code":report["code"],"next":report["next"]}),
+        )
+    }
+
     pub fn status(&self) -> Result<Value> {
         let mut queue = self.metadata()?;
         self.load(&mut queue)?;
         let mut report = queue.report();
+        if queue.state == Phase::Blocked && self.0.join("failure.json").try_exists()? {
+            report["failure"] = serde_json::from_slice(&fs::read(self.0.join("failure.json"))?)?;
+        }
         report["runner_active"] = json!(self.active()?);
         Ok(report)
     }

@@ -118,7 +118,7 @@ pub fn run(b: &mut Browser, args: &[&str], input: &Value) -> Result<Value> {
             ensure!(b.project == Some(project), "wrong project");
             let model = choice
                 .model
-                .map(Value::String)
+                .map(|s| json!(request::model(&s)))
                 .unwrap_or_else(|| caps(b.mode)[mode]["model"].clone());
             let job = json!({"project":project,"mode":mode,"model":model,"refs":u8::from(choice.references)});
             let selected = b.action("inspect", &job)?;
@@ -243,6 +243,26 @@ impl Creation {
 
 fn create_project(b: &mut Browser, create: Create) -> Result<Value> {
     let Create { id, name } = create;
+    let (project, created) = create_once(b, id, None)?;
+    project::remember(project)?;
+    let dir = home()?.join(id.to_string());
+    if created[1][0] != name {
+        rename_project(b, project, &name).with_context(|| {
+            format!("project {project} was created, rename unconfirmed, use status {id}")
+        })?;
+    }
+    Creation::Named { project }.record(&dir, id)
+}
+
+pub fn create_default(b: &mut Browser, id: Uuid, state: &std::path::Path) -> Result<Uuid> {
+    create_once(b, id, Some(state)).map(|(project, _)| project)
+}
+
+fn create_once(
+    b: &mut Browser,
+    id: Uuid,
+    state: Option<&std::path::Path>,
+) -> Result<(Uuid, Value)> {
     page(b, "home", &Value::Null)?;
     b.call("Network.enable", json!({}))?;
     let root = home()?;
@@ -250,6 +270,9 @@ fn create_project(b: &mut Browser, create: Create) -> Result<Value> {
     fs::create_dir(&dir).context("could not reserve project id")?;
     crate::platform::sync_dir(root)?;
     Creation::Uncertain.record(&dir, id)?;
+    if let Some(state) = state {
+        flow::save(state, &json!({"creating":id}))?;
+    }
 
     b.begin_capture();
     let created = page(b, "create", &Value::Null)
@@ -259,12 +282,7 @@ fn create_project(b: &mut Browser, create: Create) -> Result<Value> {
         serde_json::from_value(created[0].clone()).context("unconfirmed creation, inspect Flow")?;
     ensure!(!project.is_nil(), "unconfirmed creation, inspect Flow");
     Creation::Created { project }.record(&dir, id)?;
-    if created[1][0] != name {
-        rename_project(b, project, &name).with_context(|| {
-            format!("project {project} was created, rename unconfirmed, use status {id}")
-        })?;
-    }
-    Creation::Named { project }.record(&dir, id)
+    Ok((project, created))
 }
 
 fn rename_project(b: &mut Browser, project: Uuid, name: &str) -> Result<()> {

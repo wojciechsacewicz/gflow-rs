@@ -1,38 +1,59 @@
 use super::*;
 
+pub fn directory_target(path: &Path) -> bool {
+    path.is_dir() || (!path.exists() && path.extension().is_none())
+}
+
+pub fn output_parent(path: &Path) -> Result<PathBuf> {
+    let absolute = std::env::current_dir()?.join(path);
+    let mut parent = if directory_target(path) {
+        absolute.as_path()
+    } else {
+        absolute.parent().context("invalid output path")?
+    };
+    let mut missing = Vec::new();
+    while !parent.try_exists()? {
+        ensure!(!parent.is_symlink(), "invalid output path");
+        missing.push(parent.file_name().context("invalid output path")?);
+        parent = parent.parent().context("invalid output path")?;
+    }
+    ensure!(parent.is_dir(), "output parent is not a directory");
+    let mut resolved = parent.canonicalize()?;
+    ensure!(
+        !resolved.starts_with(home()?.canonicalize()?),
+        "choose an output outside private storage"
+    );
+    for name in missing.into_iter().rev() {
+        resolved.push(name);
+    }
+    Ok(resolved)
+}
+
 fn check_out(out: Option<&Path>, count: u8) -> Result<()> {
     let Some(path) = out else { return Ok(()) };
     ensure!(!path.as_os_str().is_empty(), "empty output path");
-    let parent = if path.is_dir() {
-        path
-    } else {
-        ensure!(
-            count == 1,
-            "multiple results require an existing output directory"
-        );
+    if !directory_target(path) {
+        ensure!(count == 1, "multiple results require an output directory");
         ensure!(
             path.symlink_metadata()
                 .is_err_and(|e| e.kind() == io::ErrorKind::NotFound),
             "output already exists"
         );
-        let parent = path.parent().context("invalid output path")?;
-        if parent.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            parent
-        }
-    };
-    ensure!(parent.is_dir(), "output directory does not exist");
-    ensure!(
-        !parent.canonicalize()?.starts_with(home()?.canonicalize()?),
-        "choose an output outside private storage"
-    );
+    }
+    output_parent(path)?;
+    Ok(())
+}
+
+pub fn prepare_output(path: &Path) -> Result<()> {
+    let parent = output_parent(path)?;
+    fs::create_dir_all(&parent)?;
+    ensure!(output_parent(path)? == parent, "output directory changed");
     Ok(())
 }
 
 pub fn check_destination(out: Option<&Path>, count: u8, video: bool) -> Result<()> {
     check_out(out, count)?;
-    if let Some(file) = out.filter(|p| !p.is_dir()) {
+    if let Some(file) = out.filter(|p| !directory_target(p)) {
         let formats: &[&str] = if video {
             &["mp4"]
         } else {
@@ -52,6 +73,7 @@ pub fn check_destination(out: Option<&Path>, count: u8, video: bool) -> Result<(
 
 pub fn publish(source: &Path, out: &Path, media_id: Uuid, ext: &str) -> Result<PathBuf> {
     check_out(Some(out), 1)?;
+    prepare_output(out)?;
     let mut dest = if out.is_dir() {
         out.join(format!("{media_id}.{ext}"))
     } else {

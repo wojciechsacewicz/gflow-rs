@@ -1,6 +1,6 @@
 # Reusing Flow images and characters
 
-To use one local file in several jobs, call `gflow-rs upload` once with a fresh job ID. This sends the file to the selected Flow project. Uploading requires an active session and the owner's prior acceptance of any required terms.
+To use one local file in several jobs, call `gflow-rs upload` once. This sends the file to the selected Flow project. Uploading requires an active session and the owner's prior acceptance of any required terms.
 
 ```json
 {
@@ -35,7 +35,7 @@ The first three lists share a combined limit of 14 for images and 7 for video. F
 }
 ```
 
-Use `plan image` for offline validation. Add a fresh `id` to submit with `image`. A successful plan or quote doesn't prove that a particular asset will bind. No files are uploaded by `plan` or `check`.
+Use `plan image` for offline validation. Submit with `image` and keep the returned ID. A successful plan or quote doesn't prove that a particular asset will bind. No files are uploaded by `plan` or `check`.
 
 ## How matching works
 

@@ -6,7 +6,9 @@ use std::{io::Write, path::Path};
 pub(crate) mod attribution;
 mod output;
 mod remote;
-pub use output::{check_destination, deliver, delivery, publish};
+pub use output::{
+    check_destination, deliver, delivery, directory_target, output_parent, prepare_output, publish,
+};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -414,4 +416,23 @@ fn clip_evidence_can_only_add_details_to_the_same_version() -> Result<()> {
     assert_eq!(fs::read(dir.join("media.json"))?, original);
     fs::remove_dir_all(&dir)?;
     Ok(())
+}
+
+pub fn infer_project(action: &str, input: &Value) -> Result<Uuid> {
+    if action == "recover" {
+        return Ok(read_record(serde_json::from_value(input["id"].clone())?)?.project);
+    }
+    let id: Uuid = serde_json::from_value(input["media_id"].clone())?;
+    let mut matches = jobs(None)?
+        .into_iter()
+        .filter(|row| row.items.iter().any(|a| a.media_id == id));
+    let project = matches
+        .next()
+        .context("uncatalogued media requires project")?
+        .project;
+    ensure!(
+        matches.all(|row| row.project == project),
+        "multiple projects, specify project"
+    );
+    Ok(project)
 }

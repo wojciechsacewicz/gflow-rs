@@ -1,6 +1,12 @@
 # Running jobs
 
-The CLI reads one JSON object from standard input. It writes one JSON result to standard output and exits with a nonzero status on error. Keep the job ID somewhere you can retrieve it after a disconnect.
+Use `gflow-rs image "A lighthouse at dusk"` for a single image. Use `gflow-rs plan image "A lighthouse at dusk"` to preview locally. For arbitrary prompts or more settings, pass one JSON object on standard input.
+
+```sh
+echo '{"prompt":"Dawn over the bay","model":"nano3","out":"renders/bay.png"}' | gflow-rs image
+```
+
+Add `--no-wait` before a positional prompt or set `"wait":false` in JSON. Follow `batch status BATCH_ID` using the returned `batch_id`, then read `status ID` using the job `id`. It writes one JSON result to standard output and exits with a nonzero status on error. Keep the job ID somewhere you can retrieve it after a disconnect.
 
 | Command | What it does |
 | --- | --- |
@@ -9,8 +15,8 @@ The CLI reads one JSON object from standard input. It writes one JSON result to 
 | `projects` | Open Flow and read visible project IDs. |
 | `models image PROJECT` or `models video PROJECT` | Open the project's model menu. |
 | `check image` or `check video` | Change settings and read a quote. Skips attachments and submission. |
-| `image` or `video` | Submit a job with a fresh UUID in `id`. |
-| `status ID` | Read the last saved local state. This doesn't query Google. |
+| `image` or `video` | Submit once and return the job ID. |
+| `status [ID]` | Read the saved job state. Without an ID this shows the latest reserved generation across clients. This doesn't query Google. |
 
 ## More commands
 
@@ -26,7 +32,9 @@ The CLI reads one JSON object from standard input. It writes one JSON result to 
 
 ## Request fields
 
-Every plan, check and submission needs a project UUID in `project` and a nonempty `prompt`. Use a new `id` for each intentional submission. The CLI requires a UUID. An omitted `model` uses the default below.
+Only `prompt` is required for images. The CLI assigns a UUID unless you provide `id`. Use an explicit ID for concurrent work where you need to recover from a disconnect. Models accept Flow menu labels and the aliases `nano3`, `nano-3`, `omni` and `omni-flash`.
+
+Project selection uses `project`, then `GFLOW_RS_PROJECT`, then the last project opened for generation or created by this installation. Upgrades look for the newest completed job or project receipt. With no previous project or an explicit missing-project message from Flow, submission creates one. Pinned projects and project-bound references never silently switch to a new project. A network failure, ambiguous creation or sign-in page stops the operation. Use `projects` and specify a project to resolve an uncertain creation. Neither `plan` nor `check` creates a project.
 
 | Field | Image | Video |
 | --- | --- | --- |
@@ -39,9 +47,9 @@ Every plan, check and submission needs a project UUID in `project` and a nonempt
 | `frames` | Omit | Start, or start and end. Omit `refs` when using frames. |
 | `ref_ids`, `characters` | Project image IDs and saved names count toward 14 | Count toward 7. Omit when using frames. |
 | `frame_ids` | Omit | Project image IDs in place of local frames |
-| `out` | New filename or existing directory | Same. Multiple results require a directory. |
+| `out` | New filename or directory | Same. Multiple results require a directory. |
 | `duration` | Omit | 3 to 15 seconds, defaults to 4. Up to 10 seconds with two frames. |
-| `max_credits` | Zero | Per-job limit, required to submit |
+| `max_credits` | Zero | Per-job limit or configured default |
 
 Image ratios are `1:1`, `16:9`, `9:16`, `4:3`, `3:4`, `8:1`, `1:8`, `4:1`, `1:4`, `21:9`, `3:2`, `2:3`, `5:4` and `4:5`.
 
@@ -67,9 +75,7 @@ Use `tools/list` for all 20 tools. Single-word commands keep their names. Pass `
 
 ## Credit limits
 
-Images require a readable zero quote. For video, both the process budget `GFLOW_RS_VIDEO_BUDGET` and the job's `max_credits` must be positive. The job limit cannot exceed the process budget. A missing, changing or excessive quote blocks submission. The limit applies per job. It doesn't track cumulative spend.
-
-To change the budget, stop the worker with `gflow-rs stop`, then start the client with the new environment. The worker inherits the environment of the client that started it. Only enable paid work after reviewing the quote.
+Images require a readable zero quote. A video needs one approved positive limit, either `max_credits` or `GFLOW_RS_VIDEO_BUDGET`. If configured, the environment value also sets a ceiling, including zero. Without a limit, planning returns `next: set_max_credits` and submission stops before opening Chrome. A missing, changing or excessive quote blocks submission. Separate jobs do not share a cumulative balance.
 
 ## Browser and files
 

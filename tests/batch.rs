@@ -84,12 +84,6 @@ fn validate_every_row_and_sum_credit_caps_before_opening_a_worker() {
     assert_eq!(planned["reserved_credits"], 8);
     assert_eq!(planned["submitted"], false);
     assert_eq!(test.mcp("plan", batch.clone()), planned);
-    for command in ["start", "run"] {
-        assert_eq!(
-            test.call(&[command], Some(&batch), false)["code"],
-            "credit_guard"
-        );
-    }
     batch["max_credits"] = json!(7);
     assert_eq!(
         test.call(&["plan"], Some(&batch), false)["code"],
@@ -278,4 +272,34 @@ fn interrupted_dispatch_cannot_adopt_an_unrelated_receipt() {
     let retry = test.call(&["run"], Some(&batch), false);
     assert_eq!(retry["state"], "blocked");
     assert_eq!(retry["completed"], 0);
+}
+
+#[test]
+fn single_background_prompt_returns_ids_and_preserves_cancellation() {
+    let test = Sandbox::new();
+    let gate = fs::File::create(test.root().join("queue")).unwrap();
+    gate.lock().unwrap();
+    let reply = test.cli(&["image", "--no-wait", "PRIVATE_BATCH_PROMPT"], None, true);
+    let id = reply["batch_id"].as_str().unwrap();
+    let status = test.call(&["status", id], None, true);
+    assert_eq!(status["jobs"][0]["id"], reply["id"]);
+    assert_eq!(status["max_credits"], 0);
+    assert_eq!(test.call(&["cancel", id], None, true)["state"], "cancelled");
+    drop(gate);
+    let start = std::time::Instant::now();
+    while test.call(&["status", id], None, true)["runner_active"] == true {
+        assert!(start.elapsed() < std::time::Duration::from_secs(8));
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    assert!(!test.root().join("worker.sock").exists());
+}
+
+#[test]
+fn batch_defaults_are_stable_for_the_same_manifest() {
+    let test = Sandbox::new();
+    let manifest = json!({"id":Uuid::new_v4(),"jobs":[{"mode":"image","prompt":"one"},{"mode":"image","prompt":"two"}]});
+    let plan = test.call(&["plan"], Some(&manifest), true);
+    assert_ne!(plan["jobs"][0]["id"], plan["jobs"][1]["id"]);
+    assert_eq!(plan, test.call(&["plan"], Some(&manifest), true));
+    assert!(!test.root().join("queue").exists());
 }

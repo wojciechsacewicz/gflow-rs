@@ -21,7 +21,7 @@ Replace the placeholder IDs with your project and source media UUIDs before open
 | --- | --- |
 | `plan` | Check local fields without opening Chrome. |
 | `check` | Open the source in Flow, verify the current version and read a stable quote without inserting a prompt or submitting. |
-| `run` | Insert the prompt and check the actual quote again before submitting. Requires a fresh `id` and a positive `max_credits` no greater than the process budget `GFLOW_RS_VIDEO_BUDGET`. |
+| `run` | Insert the prompt and check the actual quote again before submitting. Requires a positive limit from `max_credits` or `GFLOW_RS_VIDEO_BUDGET`. |
 
 For MCP, call `clip` with the same fields, plus `action` (`edit` or `extend`) and `phase` (`plan`, `check` or `run`).
 

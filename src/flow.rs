@@ -63,6 +63,9 @@ impl Reservation {
             stage: Stage::Preparing,
         };
         save(&state.dir, &state.report())?;
+        let latest = home()?.join("last-job");
+        platform::directory().recursive(true).create(&latest)?;
+        save(&latest, &json!({"id":id}))?;
         Ok(state)
     }
     fn report(&self) -> Value {

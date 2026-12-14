@@ -305,6 +305,13 @@ impl Browser {
                 bail!("owner login required")
             }
             ensure!(state["challenge"] != true, "security challenge");
+            if self.project.is_some()
+                && state["origin"] == expected
+                && state["missing"] == true
+                && state["ready"] != true
+            {
+                return Err(project::Missing.into());
+            }
             if state["origin"] == expected && state["ready"] == true {
                 if let Some(id) = self.project {
                     ensure!(state["path"] == format!("/project/{id}"), "wrong project")

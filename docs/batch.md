@@ -4,7 +4,7 @@ One row is one image or video job. A row’s `count` controls variants of its ow
 
 ## Plan first
 
-Save this example as `batch.json`. Replace the project ID with one from Flow and generate separate UUIDs for the batch and each job before actual use.
+Save this example as `batch.json`. Omit example IDs to generate them automatically. To resume, reuse the returned batch ID with the original jobs. Omitted row IDs are derived from batch ID and position.
 
 ```json
 {
@@ -29,7 +29,7 @@ Save this example as `batch.json`. Replace the project ID with one from Flow and
 
 `gflow-rs batch plan < batch.json` validates every row offline. No browser opens. Use the same [request fields](guide.md) as a single generation, plus `mode` and a unique row `id`. Don't reuse a destination filename across rows.
 
-The required batch `max_credits` must cover the sum of all row limits. This sum appears as `reserved_credits` and doesn't indicate actual billing. Each video needs a positive row limit, and execution also enforces the process budget per row. Images require a zero quote. Always check individual quotes before committing to paid work.
+Batch `max_credits` defaults to the sum of all row limits and cannot be lower. This sum appears as `reserved_credits` and doesn't indicate actual billing. Each video needs a positive row limit, and a configured environment ceiling applies to their sum. Images require a zero quote. Always check individual quotes before committing to paid work.
 
 ## Run or start
 

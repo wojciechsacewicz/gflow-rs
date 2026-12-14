@@ -1,3 +1,11 @@
+# 0.5.5
+
+- Generate from a quoted prompt. Reuse the last project, including prior local receipts. Create a new project only when needed.
+- Assign job and batch IDs, support background generation, and read the latest generation with `status`.
+- Accept model aliases, create output folders and infer projects for catalogued downloads and recovery.
+- Accept one approved video budget. A configured environment budget remains a ceiling.
+- Use the local CLI directly in the agent skill. Existing stdio integrations remain available.
+
 # 0.5.4
 
 - Remove the persistent generation lock, `resume` command and `generation_paused` flag. Older lock files are ignored.

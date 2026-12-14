@@ -12,24 +12,10 @@ To build from source, run the first command in the repository root. For a prebui
 cargo install --locked --path .
 gflow-rs --version
 gflow-rs doctor
-gflow-rs plan image <<'JSON'
-{
-  "project": "11111111-1111-4111-8111-111111111111",
-  "prompt": "A tiny lighthouse on a stack of books at dusk",
-  "aspect": "16:9",
-  "resolution": "2K",
-  "thinking": "low"
-}
-JSON
+gflow-rs plan image "A tiny lighthouse at dusk"
 ```
 
-In PowerShell, use this offline plan in place of the heredoc.
-
-```powershell
-'{"project":"11111111-1111-4111-8111-111111111111","prompt":"A tiny lighthouse at dusk"}' | gflow-rs plan image
-```
-
-Expect version 0.5.4 and a plan with `"submitted":false`. This example uses a placeholder project. The installed binary runs without Node or Python.
+Expect version 0.5.5 and a plan with `"submitted":false`. Planning never creates a Flow project. The installed binary runs without Node or Python.
 
 ## Browser setup
 
@@ -41,10 +27,10 @@ Expect version 0.5.4 and a plan with `"submitted":false`. This example uses a pl
 
 Use `GFLOW_RS_CHROME` for an absolute path to a trusted browser executable. On macOS choose the executable inside the app bundle. Use `GFLOW_RS_BROWSER=headless` on Linux without Xvfb, or `headed` to show the browser on a desktop. Linux headed mode needs Xvfb, xauth and xvfb-run. Run `doctor` to check the local browser, curl and ffprobe. Video delivery requires ffprobe. Leave paid operations disabled unless the owner sets a budget.
 
-## Connect
+## Sign in
 
-In T3 Code, add a local MCP server with the absolute binary path as its command and `mcp` as its only argument. Restart existing MCP connections after upgrading. Configure [stdio MCP](guide.md#mcp) using the installed executable. Test with `capabilities` and `plan`. Only grant access to trusted clients. An agent with these tools can read local images, upload them, write output files and submit work.
+For T3 Code, put the executable on PATH and install the [agent skill](../.agents/skills/gflow-rs/SKILL.md). No server configuration is necessary.
 
-Use the `next` field from `doctor` to guide the owner one step at a time. If online access is requested and sign-in is needed, offer to launch `gflow-rs login` with a terminal on their desktop. The owner signs into Google and handles any consent. The dedicated window closes once the project list or editor is ready. Closing it manually also triggers a saved-session check. Wait for `signed_in: true`. Skip login when a working profile already exists. Never copy browser credentials or accept terms for someone else. Restart existing MCP connections and refresh the installed skill after upgrading.
+Use the `next` field from `doctor` to guide the owner one step at a time. If online access is requested and sign-in is needed, offer to launch `gflow-rs login` with a terminal on their desktop. The owner signs into Google and handles any consent. The dedicated window closes once the project list or editor is ready. Closing it manually also triggers a saved-session check. Wait for `signed_in: true`. Skip login when a working profile already exists. Never copy browser credentials or accept terms for someone else. Refresh the installed skill after upgrading.
 
 Once online access is approved, `gflow-rs doctor live` and `gflow-rs projects` can verify access. Discover [models and options](discovery.md) before choosing settings. Stop after setup. Submitting a test prompt requires separate authorization.

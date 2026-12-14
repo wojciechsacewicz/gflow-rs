@@ -11,6 +11,8 @@ mod export;
 mod flow;
 mod job;
 mod mcp;
+mod project;
+mod request;
 use job::{Job, parse};
 mod media;
 mod platform;
@@ -41,21 +43,15 @@ fn security_stop(detail: &str) -> bool {
 const IMAGE_MODEL: &str = "Nano Banana 3";
 const VIDEO_MODEL: &str = "Omni 1.2 Flash";
 const MODES: [&str; 2] = ["image", "video"];
-fn budget() -> u32 {
-    std::env::var("GFLOW_RS_VIDEO_BUDGET")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0)
-}
 fn caps(mode: browser::Mode) -> Value {
     json!({
         "version":env!("CARGO_PKG_VERSION"),
         "image":{"model":IMAGE_MODEL,"aspects":ASPECTS,"max_refs":14,"thinking":THINK,"resolution":SIZE},
         "video":{"model":VIDEO_MODEL,"aspects":&ASPECTS[..2],"resolution":VIDEO,
-                 "max_credits":budget(),"duration":[3,15],"max_refs":7},
+                 "max_credits":request::configured_budget().ok().flatten().unwrap_or(0),"duration":[3,15],"max_refs":7},
         "count":[1,2,3,4],"browser_mode":mode,"browser_reuse":false,"headless":mode==browser::Mode::Headless,"provider":"flow.google.com","live_verified":false,
         "commands":["capabilities","login","stop","plan image|video","models image|video PROJECT","projects",
-                    "check image|video","image","video","status ID","mcp","options image|video PROJECT","credits","doctor [live [--deep PROJECT]]","project create",
+                    "check image|video","image","video","status [ID]","mcp","options image|video PROJECT","credits","doctor [live [--deep PROJECT]]","project create",
                     "upload","library","download","recover","upscale plan|options|run","clip edit|extend plan|check|run","design svg|layers",
                     "batch plan|run|start","batch status|cancel ID"]
     })
@@ -72,11 +68,39 @@ fn home() -> Result<PathBuf> {
     platform::protect(&root)?;
     Ok(root)
 }
-fn run(args: &[&str], input: Value) -> Result<Value> {
+fn run(args: &[&str], mut input: Value) -> Result<Value> {
+    request::prepare(args, &mut input)?;
+    if let [kind @ ("image" | "video")] = args
+        && let Some(wait) = input
+            .as_object_mut()
+            .context("expected job")?
+            .remove("wait")
+        && !wait.as_bool().context("wait must be boolean")?
+    {
+        return batch::single(kind, input);
+    }
     match args {
         ["--version"] => Ok(json!({"version":env!("CARGO_PKG_VERSION")})),
         ["capabilities"] | ["--help"] | [] => Ok(caps(browser::Mode::configured()?)),
-        ["plan", mode] => Ok(parse(mode, input, browser::Mode::configured()?)?.1),
+        ["plan", mode] => {
+            let (_, mut plan) = parse(mode, input, browser::Mode::configured()?)?;
+            if plan["project"].is_null() {
+                plan["project"] = json!(project::previous()?);
+            }
+            Ok(plan)
+        }
+        ["status"] => {
+            let pointer: Value = serde_json::from_slice(
+                &fs::read(home()?.join("last-job/status.json")).context("no recent generation")?,
+            )?;
+            run(
+                &[
+                    "status",
+                    pointer["id"].as_str().context("missing last job ID")?,
+                ],
+                Value::Null,
+            )
+        }
         ["status", id] => Ok(serde_json::from_slice(&fs::read(
             home()?
                 .join(Uuid::parse_str(id)?.to_string())
@@ -143,6 +167,24 @@ fn main() {
     }
     let result = (|| {
         use std::io::IsTerminal;
+        if matches!(args.as_slice(), ["image" | "video", "--help" | "-h"]) {
+            return Ok(
+                json!({"usage":"gflow-rs image|video [--no-wait] PROMPT or JSON on stdin","video_budget":"max_credits or GFLOW_RS_VIDEO_BUDGET"}),
+            );
+        }
+        if let [kind @ ("image" | "video"), "--no-wait", prompt] = args.as_slice() {
+            return run(&[kind], json!({"prompt":prompt,"wait":false}));
+        }
+        if let [kind @ ("image" | "video"), prompt] = args.as_slice() {
+            ensure!(
+                !prompt.starts_with('-'),
+                "unknown option or missing prompt, use JSON for leading dashes"
+            );
+            return run(&[kind], json!({"prompt":prompt}));
+        }
+        if let ["plan" | "check", "image" | "video", prompt] = args.as_slice() {
+            return run(&args[..2], json!({"prompt":prompt}));
+        }
         let input = if dispatch::takes_json(&args) {
             let optional = dispatch::optional_json(&args);
             let mut raw = Vec::new();

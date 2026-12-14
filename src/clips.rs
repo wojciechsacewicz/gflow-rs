@@ -96,10 +96,7 @@ pub fn run(browser: &mut Browser, action: &str, input: &Value, submit: bool) -> 
     let (req, operation) = validated(action, input)?;
     ensure!(browser.project == Some(req.project), "wrong project");
     if submit {
-        ensure!(
-            req.id.is_some() && req.max_credits > 0 && req.max_credits <= budget(),
-            "credit_guard"
-        );
+        ensure!(req.id.is_some() && req.max_credits > 0, "credit_guard");
     }
     let mut guard = guard::Guard::locked(&req, operation);
     let hold = guard.clone();

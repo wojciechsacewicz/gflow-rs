@@ -4,6 +4,7 @@ use super::*;
 pub(crate) struct Job {
     #[serde(skip)]
     pub(crate) batch_id: Option<Uuid>,
+    #[serde(default)]
     pub(crate) project: Uuid,
     pub(crate) prompt: String,
     #[serde(default)]
@@ -50,10 +51,11 @@ impl Job {
 pub(crate) fn parse(mode: &str, input: Value, browser_mode: browser::Mode) -> Result<(Job, Value)> {
     ensure!(MODES.contains(&mode), "expected image or video");
     let video = mode == "video";
+    let auto = input.get("project").is_none();
     let mut j: Job = serde_json::from_value(input)
         .map_err(|_| anyhow::anyhow!("invalid job fields or types"))?;
     ensure!(
-        !j.project.is_nil() && !j.prompt.trim().is_empty() && j.prompt.len() <= 32000,
+        (auto || !j.project.is_nil()) && !j.prompt.trim().is_empty() && j.prompt.len() <= 32000,
         "invalid project or prompt"
     );
     j.prompt = j
@@ -85,6 +87,9 @@ pub(crate) fn parse(mode: &str, input: Value, browser_mode: browser::Mode) -> Re
             .all(|id| *id != j.project),
         "project ID is not a media ID"
     );
+    if let Some(name) = &mut j.model {
+        *name = request::model(name).to_owned();
+    }
     let model = j
         .model
         .get_or_insert_with(|| if video { VIDEO_MODEL } else { IMAGE_MODEL }.to_owned());
@@ -160,10 +165,16 @@ pub(crate) fn parse(mode: &str, input: Value, browser_mode: browser::Mode) -> Re
         );
     }
     catalog::check_destination(j.out.as_deref(), count, video)?;
-    let plan = json!({
+    let mut plan = json!({
         "mode":mode,"browser_mode":browser_mode,"project":j.project,"model":model,"aspect":aspect,"count":count,
         "resolution":j.resolution,"thinking":j.thinking,"duration":j.duration,
         "refs":refs,"frames":frames,"max_credits":j.max_credits,"submitted":false
     });
+    if auto {
+        plan["project"] = Value::Null;
+    }
+    if video && j.max_credits == 0 {
+        plan["next"] = json!("set_max_credits");
+    }
     Ok((j, plan))
 }

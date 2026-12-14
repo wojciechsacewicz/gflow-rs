@@ -145,6 +145,7 @@ fn discovery_exposes_the_public_job_contract_only() {
     );
     let mut submit = job.clone();
     submit.as_object_mut().unwrap().remove("mode");
+    submit["wait"] = json!({"type":"boolean"});
     for name in ["image", "video"] {
         assert_eq!(tools[name]["properties"], submit);
     }
@@ -153,5 +154,88 @@ fn discovery_exposes_the_public_job_contract_only() {
         request(&dir, &["plan", "image"], &forged)["code"],
         "refused"
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn automatic_projects_reuse_history_without_creating_on_uncertainty() {
+    let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let root = dir.join(".local/share/gflow-rs");
+    let plan = || {
+        request(
+            &dir,
+            &["plan", "image"],
+            &json!({"prompt":"test","model":"nano3","out":dir.join("new/dir/image.png")}),
+        )
+    };
+    let initial = plan();
+    assert_eq!(initial["model"], "Nano Banana 3");
+    assert!(initial["project"].is_null());
+    assert!(!dir.join("new").exists());
+    let id = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    let job = root.join(id.to_string());
+    std::fs::create_dir_all(&job).unwrap();
+    std::fs::write(
+        job.join("status.json"),
+        json!({"state":"complete","project":project,"id":id}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(plan()["project"], json!(project));
+    let state = root.join("last-project");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("status.json"),
+        json!({"creating":Uuid::new_v4()}).to_string(),
+    )
+    .unwrap();
+    let reply = request(&dir, &["image"], &json!({"prompt":"x","id":id}));
+    assert!(reply["detail"].as_str().unwrap().contains("duplicate job"));
+    assert!(
+        plan()["detail"]
+            .as_str()
+            .unwrap()
+            .contains("creation uncertain")
+    );
+    let pin = Uuid::new_v4();
+    let explicit = request(
+        &dir,
+        &["plan", "image"],
+        &json!({"prompt":"test","project":pin}),
+    );
+    assert_eq!(explicit["project"], json!(pin));
+    assert!(!root.join("queue").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn video_budget_can_come_from_either_source_but_cannot_exceed_a_ceiling() {
+    let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let job = json!({"prompt":"test","model":"omni","max_credits":7});
+    let plan = request(&dir, &["plan", "video"], &job);
+    assert_eq!(plan["model"], "Omni 1.2 Flash");
+    assert_eq!(plan["max_credits"], 7);
+    for cap in [0, 5, 8] {
+        let run = |args: &[&str]| {
+            Command::new(env!("CARGO_BIN_EXE_gflow-rs"))
+                .env("HOME", &dir)
+                .env("GFLOW_RS_VIDEO_BUDGET", cap.to_string())
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let reply = run(&["plan", "video", "Dawn"]).wait_with_output().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&reply.stdout).unwrap()["max_credits"],
+            cap
+        );
+        let mut child = run(&["plan", "video"]);
+        writeln!(child.stdin.take().unwrap(), "{job}").unwrap();
+        let reply = child.wait_with_output().unwrap();
+        assert_eq!(reply.status.success(), cap >= 7);
+    }
+    assert!(!dir.join(".local/share/gflow-rs/queue").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -69,7 +69,7 @@ fn export_requests_validate_without_a_browser() {
     );
     job["mode"] = json!("video");
     job["resolution"] = json!("4K");
-    job["max_credits"] = json!(50);
+    job["max_credits"] = json!(0);
     assert_eq!(invoke("run", &job, false)["code"], "credit_guard");
     fs::remove_dir_all(dir).unwrap();
 }

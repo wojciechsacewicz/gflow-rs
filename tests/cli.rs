@@ -173,10 +173,8 @@ fn no_implicit_login_or_upload() {
     let plan = run(&["plan", "image"], job.clone(), true);
     assert_eq!(plan["thinking"], "high");
     assert_eq!(plan["resolution"], "2K");
-    assert_eq!(
-        run(&["image"], job, false)["detail"],
-        "submission requires a unique id UUID"
-    );
+    let invalid = json!({"prompt":"bad","id":uuid::Uuid::nil()});
+    assert_eq!(run(&["image"], invalid, false)["detail"], "invalid job id");
 }
 #[test]
 #[ignore = "reads the signed-in project and adjusts settings without submitting"]
