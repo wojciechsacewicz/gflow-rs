@@ -11,6 +11,8 @@ gflow-rs image "A tiny lighthouse on a stack of books at dusk"
 
 The CLI reuses your last project, assigns a job ID and returns the saved file paths. Use `gflow-rs status` to find the latest reserved generation. [More commands](docs/guide.md) · [Benchmark details](docs/benchmarks/README.md)
 
+**New in [0.6.0](CHANGELOG.md)** · Poll with `gflow-rs status --progress ID`, recover interrupted downloads and verify the actual output before passing it on. The CLI works standalone.
+
 ## Setup
 
 [Download for macOS, Windows or Linux](https://github.com/wojciechsacewicz/gflow-rs/releases/latest). One native executable runs locally.

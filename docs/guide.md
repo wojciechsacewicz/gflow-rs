@@ -6,7 +6,21 @@ Use `gflow-rs image "A lighthouse at dusk"` for a single image. Use `gflow-rs pl
 echo '{"prompt":"Dawn over the bay","model":"nano3","out":"renders/bay.png"}' | gflow-rs image
 ```
 
-Add `--no-wait` before a positional prompt or set `"wait":false` in JSON. Follow `batch status BATCH_ID` using the returned `batch_id`, then read `status ID` using the job `id`. It writes one JSON result to standard output and exits with a nonzero status on error. Keep the job ID somewhere you can retrieve it after a disconnect.
+## Follow a job
+
+Add `--no-wait` before the prompt or set `"wait":false` in JSON. Keep the returned job ID. Use the batch ID for cancellation.
+
+1. Poll `gflow-rs status --progress ID` while the worker is active. This reads the saved checkpoint and skips file checks.
+2. Run `gflow-rs status ID` for the verified paths. Read `files[].path`. An inactive uncertain job needs inspection in Flow. Never repeat a submission after a lost reply.
+3. For identified results with failed delivery, [recover the files](media.md) by job ID. A busy worker returns `job_active`. Keep any files returned with `status_write_failed`.
+
+The CLI writes one JSON result. Exit 2 means partial delivery. Exit 1 signals a failure, including a failed receipt write. Reading a saved partial result with status succeeds. Credits are quotes. Only the provider can confirm billing.
+
+## Choose an input
+
+Use a positional prompt or send JSON on stdin. Image prompts and offline plans accept idle agent pipes. For video generation, send the entire job as JSON or close stdin for a positional prompt. This protects budgets from slow pipes. Use JSON for prompts starting with a dash.
+
+## Commands
 
 | Command | What it does |
 | --- | --- |
@@ -16,6 +30,7 @@ Add `--no-wait` before a positional prompt or set `"wait":false` in JSON. Follow
 | `models image PROJECT` or `models video PROJECT` | Open the project's model menu. |
 | `check image` or `check video` | Change settings and read a quote. Skips attachments and submission. |
 | `image` or `video` | Submit once and return the job ID. |
+| `status --progress ID` | Poll state without reading media bytes or returning files. Use regular status once for verified delivery. |
 | `status [ID]` | Read the saved job state. Without an ID this shows the latest reserved generation across clients. This doesn't query Google. |
 
 ## More commands
@@ -24,7 +39,7 @@ Add `--no-wait` before a positional prompt or set `"wait":false` in JSON. Follow
 | --- | --- |
 | [Inspect a project or balance](discovery.md) | `doctor`, `doctor live`, `credits`, `options image PROJECT`, `options video PROJECT`, `project create` |
 | [Use existing assets](assets.md) | `upload`, then use media IDs or character names in a job |
-| [Work through multiple prompts](batch.md) | `batch plan`, `batch run`, `batch start`, `batch status ID`, `batch cancel ID` |
+| [Work through multiple prompts](batch.md) | `batch plan`, `batch run`, `batch start`, `batch status ID`, `batch cancel ID`, `batch accept-partial ID` |
 | [Find and save files](media.md) | `library`, `download`, `recover` |
 | [Export at another size](export.md) | `upscale plan`, `upscale options`, `upscale run` |
 | [Change a clip](clips.md) | `clip edit` or `clip extend` followed by `plan`, `check` or `run` |
@@ -34,7 +49,7 @@ Add `--no-wait` before a positional prompt or set `"wait":false` in JSON. Follow
 
 Only `prompt` is required for images. The CLI assigns a UUID unless you provide `id`. Use an explicit ID for concurrent work where you need to recover from a disconnect. Models accept Flow menu labels and the aliases `nano3`, `nano-3`, `omni` and `omni-flash`.
 
-Project selection uses `project`, then `GFLOW_RS_PROJECT`, then the last project opened for generation or created by this installation. Upgrades look for the newest completed job or project receipt. With no previous project or an explicit missing-project message from Flow, submission creates one. Pinned projects and project-bound references never silently switch to a new project. A network failure, ambiguous creation or sign-in page stops the operation. Use `projects` and specify a project to resolve an uncertain creation. Neither `plan` nor `check` creates a project.
+Project selection uses `project`, then `GFLOW_RS_PROJECT`, then the last project used for a completed generation or created by this installation. Upgrades look for the newest completed job or project receipt. With no previous project or an explicit missing-project message from Flow, submission creates one. Pinned projects and project-bound references never silently switch to a new project. A network failure, ambiguous creation or sign-in page stops the operation. Use `projects` and specify a project to resolve an uncertain creation. Neither `plan` nor `check` creates a project.
 
 | Field | Image | Video |
 | --- | --- | --- |
@@ -52,6 +67,8 @@ Project selection uses `project`, then `GFLOW_RS_PROJECT`, then the last project
 | `max_credits` | Zero | Per-job limit or configured default |
 
 Image ratios are `1:1`, `16:9`, `9:16`, `4:3`, `3:4`, `8:1`, `1:8`, `4:1`, `1:4`, `21:9`, `3:2`, `2:3`, `5:4` and `4:5`.
+
+Use `out_dir` for directories including dotted names, or `out_file` for a single filename with extension. Specify only one destination. Plans accept the submission JSON including `wait`, decode references locally and report `project_source`, `missing_requirements` and `requires_live_check`. A plan is validated when local requirements are met. Availability and the quote still require a live check.
 
 The table describes local validation. Flow may offer fewer options. Omitted resolution and thinking use the current selection. The CLI selects native resolution and saves the original bytes. It never upscales a result to match your request.
 
@@ -86,6 +103,7 @@ A private Rust worker serializes jobs. Chrome closes after each response and bef
 ## When a job stops
 
 - **Flow security warning.** The current operation stops with `flow_security_warning` and `retry: false`. Check the job status and any challenge in Flow. There is no local lock to clear. Never resubmit an uncertain job.
-- **Unknown result.** Read `gflow-rs status ID` and inspect Flow. Treat `submission_uncertain`, partial results and interrupted downloads as potentially billed. Use [recover](media.md) when the job has recorded its media IDs. Never repeat a prompt to retrieve a file.
-- **Refused.** A matching submit response reported unusual activity. This alone doesn't establish billing or an account ban.
+- **Status write failed.** When `status_write_failed` is true, keep the returned result and file paths. The local status may be stale. Do not resubmit.
+- **Unknown result.** Read `gflow-rs status ID` and inspect Flow. If you see `worker_response_lost`, follow the returned status command and do not resubmit. Treat `submission_uncertain`, partial results and interrupted downloads as potentially billed. Use [recover](media.md) when the job has recorded its media IDs. Never repeat a prompt to retrieve a file.
+- **Refused.** Flow reported unusual activity, a daily limit or denied model access. Check the code and diagnostics. This alone doesn't establish billing or an account ban.
 - **Slow job.** Diagnostic times are cumulative from worker handling. They exclude queueing and CLI startup. A pre-click timestamp alone doesn't prove Google received a request. Response details identify the operation and status when the client can match them.

@@ -14,9 +14,9 @@ JSON
 ```
 
 - A generation request is enough to start. Skip routine setup checks, project discovery and confirmation. Use only files the user authorized. Leave project and job IDs out unless targeting an existing project or tracking an explicit ID. The CLI reuses the last project. A fresh installation creates one on first submission.
-- Use `count` for variants. For background work use `wait:false`, then `batch status BATCH_ID` and `status ID`. For multiple prompts use `batch start` with a jobs array, each with mode and prompt.
-- Images require zero credits. For video use an approved max_credits or the configured budget. If neither exists, check the quote with `check video` on an existing project and ask once for the missing budget. Never raise a ceiling or approve an unpriced export.
-- Deliver the verified files at `files[].path`. If delivery fails, run `recover` with the original id. If disconnected, read `status ID` or `status` for the latest reserved generation and verify it belongs to this task. Never repeat an uncertain submission. Stop on Flow security warnings and report the job state.
+- Use `count` for variants. For background work use `wait:false`, then follow the returned `status ID` command. For multiple prompts use `batch start` with a jobs array, each with mode and prompt.
+- Images require zero credits. Send video jobs as JSON on stdin with an approved max_credits or the configured budget. If neither exists, check the quote with `check video` on an existing project and ask once for the missing budget. Never raise a ceiling or approve an unpriced export.
+- Deliver the verified files at `files[].path`. On exit 2, report the partial result and missing count. If delivery fails, run `recover` with the original id. If disconnected, read `status ID` or `status` for the latest reserved generation and verify it belongs to this task. Poll with `status --progress ID` while active. Use `status ID` once for verified files. Never repeat an uncertain submission. If a batch has fewer IDs than requested, report the files and ask before accepting a partial row. Stop on Flow security warnings and report the job state.
 
 ## Setup and sign-in
 

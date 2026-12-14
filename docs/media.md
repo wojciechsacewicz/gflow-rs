@@ -10,6 +10,22 @@ For images, the client can load the original through the signed-in browser when 
 
 For video, Flow can identify the clip before sending its download link. Once every requested clip has a confirmed ID, the client checks the editor for any missing links when all clips report completion, after 20 quiet seconds with no pending tiles, or at the end of the result wait. It verifies the project, media ID, workflow version and file size. A successful lookup sets `diagnostics.editor_recovery` to `true`. If lookup fails, keep the job ID and use `recover` later. Neither path submits another prompt.
 
+If the original receipt is missing or unreadable, recovery can still return verified files. In that case, status shows `generation_missing` or `generation_damaged`, `submitted: null` and a separate `delivery`. Inspect Flow before continuing. The queue stays stopped and the original receipt is preserved.
+
+If a destination disappears after recovery, `status` keeps the historical paths under `delivery` and marks `delivery_unavailable`. Check `files` for usable cached copies. If a file was delivered but its receipt could not be saved, the CLI returns a nonzero exit and MCP reports an error. Keep the files in the response and do not resubmit.
+
+## Repair a damaged copy
+
+A full status checks the file against the recorded SHA-256 when available. If a delivered file moves or changes, look for `original_path` and use the verified replacement in `path`. A null path means no verified copy is available. Library listings alone do not prove file integrity.
+
+Recovery first tries a matching local output. A later recovery without an output directory keeps the previous external copy available for repair. If you get `cache_damaged` with `next: recover_with_repair`, allow a fresh download of the same medium.
+
+```sh
+printf '{"id":"%s","repair":true}\n' "$JOB_ID" | gflow-rs recover
+```
+
+The replacement needs the recorded digest and format. Keep the old copy until verification succeeds. A missing generation receipt still leaves the submission uncertain. Recovery cannot resolve an unknown charge.
+
 ## Pick the destination
 
 Set `out` in the job JSON. For one result, use a directory or a new file path such as `renders/poster.jpg`. For multiple results, use a directory. Missing parent directories are created at execution. A new path without an extension is treated as a directory. The CLI names each file in that directory after its media ID. Relative paths start in the caller's working directory. MCP paths start in the server's working directory.
@@ -35,7 +51,7 @@ mkdir -p renders
 printf '{"project":"%s","id":"%s","out":"renders"}\n' "$PROJECT" "$JOB_ID" | gflow-rs recover
 ```
 
-The CLI verifies cached files first. When no local file exists, it needs an active session and a verifiable result in the original project. Recovery never sends a generation prompt. It preserves the original job report and returns a separate delivery receipt with `state` set to `complete` or `partial`. Partial means that fewer IDs were known than the requested count. If no IDs were captured, inspect Flow before attempting another generation.
+Library and download responses list unreadable catalog records in `damaged_jobs` while keeping unrelated results available. The CLI verifies cached files first. When no local file exists, it needs an active session and a verifiable result in the original project. Recovery never sends a generation prompt. It preserves the original job report and returns a separate delivery receipt with `state` set to `complete` or `partial`. Partial results return exit code 2 with `requested`, `delivered`, `missing` and the available files. After recovery, `status ID` shows the latest delivery. If the original report is missing, `generation_missing:true` and `submitted:null` indicate that delivery alone cannot establish submission. If no IDs were captured, inspect Flow before attempting another generation.
 
 ## Download one media ID
 

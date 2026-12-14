@@ -12,6 +12,15 @@ Use stable Rust with rustfmt and Clippy, Node for JavaScript syntax checks, and 
 
 These checks don't require Google credentials. Leave `GFLOW_RS_VIDEO_BUDGET` unset for the tests. The default tests exercise real CLI and MCP processes, validation, refusal handling, diagnostics, and media checks.
 
+## Offline performance checks
+
+```sh
+cargo build --release --locked
+python3 scripts/bench.py target/release/gflow-rs --guard
+```
+
+The POSIX harness creates a temporary home, blocks the worker and measures real CLI processes. Run release binaries sequentially on an idle machine. Use `--repeats 3` for a quick check. CI on Apple Silicon checks the row index, memory above startup and polling CPU relative to verified batch status. See [measurements and limitations](benchmarks/0.6.0.md).
+
 ## Isolated Chrome checks
 
 On Linux use a network namespace with only loopback up, a temporary HOME, Chrome, Xvfb and xauth. On macOS and Windows the same command runs headless with disposable profiles against local fixtures. These desktop tests do not provide OS-level network isolation.

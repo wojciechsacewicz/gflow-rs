@@ -1,5 +1,7 @@
 # gflow-rs vs gflow-cli
 
+[0.6.0 measurements](0.6.0.md) cover local recovery, queue reservations and browser polling. The comparison below is historical.
+
 ## Agent startup
 
 The comparison uses [gflow-cli 0.117.0 at 1745f2b1](https://github.com/ffroliva/gflow-cli/tree/1745f2b19bfd33951ad37b2c9d72818dd14f5033) and a release build of gflow-rs 0.5.0. Both ran on the same host. Timings cover local startup and discovery only. No browser, network access or generation is involved.

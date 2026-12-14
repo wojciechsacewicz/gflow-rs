@@ -1,5 +1,7 @@
 # Reusing Flow images and characters
 
+The CLI caches confirmed uploads by content hash within the local profile and project. It reuses an upload only if the visible project grid confirms the same unique filename and media ID. Hidden or missing tiles may require another upload.
+
 To use one local file in several jobs, call `gflow-rs upload` once. This sends the file to the selected Flow project. Uploading requires an active session and the owner's prior acceptance of any required terms.
 
 ```json
