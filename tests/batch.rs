@@ -566,6 +566,17 @@ fn reconcile_interrupted_rows_from_verified_delivery() {
                 true,
             );
             assert_eq!(pending["next"], "resume_batch");
+            assert_eq!(pending["command"], "gflow-rs batch run");
+            let ready = test.call(&["status", id], None, true);
+            let next = if state == "submission_uncertain" {
+                "inspect_flow"
+            } else {
+                "resume_batch"
+            };
+            assert_eq!(
+                (&ready["state"], &ready["next"]),
+                (&json!("ready"), &json!(next))
+            );
             assert!(pending.get("blocked_by").is_none());
             fs::write(
                 dir.join("status.json"),

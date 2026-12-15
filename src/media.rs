@@ -33,6 +33,16 @@ pub fn original_image(src: &str) -> Option<String> {
     .then(|| format!("{prefix}{token}=s0"))
 }
 
+pub(crate) fn browser_image(url: &str) -> Option<String> {
+    let source = original_image(url)?;
+    Some(
+        match source.strip_prefix("https://lh3.googleusercontent.com/asb/") {
+            Some(token) => format!("https://flow.google.com/asb/{token}"),
+            None => source,
+        },
+    )
+}
+
 pub fn save_result(
     b: &mut Browser,
     url: &str,
@@ -41,10 +51,10 @@ pub fn save_result(
     video: bool,
     size: Option<u64>,
 ) -> Result<Value> {
-    if video || !url.starts_with("https://flow.google.com/asb/") {
+    if video {
         return download(url, target, aspect, video, size);
     }
-    let source = original_image(url).context("invalid Flow image URL")?;
+    let source = browser_image(url).context("invalid Flow image URL")?;
     let data = b.original_bytes(&source)?;
     ensure!(
         !data.is_empty() && size.is_none_or(|n| n == data.len() as u64),
@@ -70,14 +80,9 @@ pub fn download(
     video: bool,
     size: Option<u64>,
 ) -> Result<Value> {
-    let trusted = if video {
-        url.starts_with("https://flow-content.google/video/")
-    } else {
-        url.starts_with("https://lh3.googleusercontent.com/asb/")
-            || url.starts_with("https://flow-content.google/image/")
-    };
     ensure!(
-        trusted
+        video
+            && url.starts_with("https://flow-content.google/video/")
             && !url.contains(['"', '\\'])
             && !url.contains(char::is_whitespace)
             && !url.contains(char::is_control),
@@ -98,7 +103,7 @@ pub fn download(
                 "--proto",
                 "=https",
                 "--max-filesize",
-                if video { "268435456" } else { "67108864" },
+                "268435456",
                 "--max-time",
                 "60",
                 "--config",
@@ -503,6 +508,32 @@ fn pending_video_has_a_recoverable_id_without_a_signed_url() -> Result<()> {
     assert!(!manifest.contains("PRIVATE"));
     fs::remove_dir_all(&dir)?;
     Ok(())
+}
+
+#[test]
+fn images_are_fetched_by_the_signed_in_browser_never_by_curl() {
+    let token = "a_B-1";
+    for url in [
+        format!("https://lh3.googleusercontent.com/asb/{token}=w1600"),
+        format!("https://flow.google.com/asb/{token}"),
+    ] {
+        assert_eq!(
+            browser_image(&url),
+            Some(format!("https://flow.google.com/asb/{token}=s0"))
+        );
+    }
+    let content = "https://flow-content.google/image/x";
+    assert_eq!(browser_image(content).as_deref(), Some(content));
+    let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    fs::create_dir(&dir).unwrap();
+    for url in [
+        format!("https://lh3.googleusercontent.com/asb/{token}=s0"),
+        content.to_owned(),
+    ] {
+        let err = download(&url, &dir.join("x.part"), "1:1", false, None).unwrap_err();
+        assert_eq!(err.to_string(), "untrusted media URL");
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

@@ -192,7 +192,7 @@ impl Manifest {
                 ));
             }
             Phase::DeliveryFailed => {
-                return Err(self.queue.stop("recover the failed row by job id"));
+                return Err(self.queue.stop("recover the failed row by job id, then rerun batch run with this batch id to continue"));
             }
             Phase::Refused => {
                 return Err(self.queue.stop("Flow refused this row, inspect job status"));
@@ -298,7 +298,7 @@ impl Manifest {
                     );
                     return Err(diagnostics::JobReport(report).into());
                 }
-                return Err(self.queue.stop("recover the failed row by job id"));
+                return Err(self.queue.stop("recover the failed row by job id, then rerun batch run with this batch id to continue"));
             }
             if self.queue.state == Phase::Cancelled {
                 return Ok(self.queue.report());
@@ -662,13 +662,14 @@ pub fn job_status(id: Uuid, progress: bool) -> Result<Value> {
     if row["state"] == "queued" && batch["runner_active"] == false {
         if batch["state"] == "ready" {
             row["next"] = json!("resume_batch");
+            row["command"] = json!("gflow-rs batch run");
         } else {
             if batch["current_job"] != row["id"] {
                 row["blocked_by"] = batch["current_job"].clone();
             }
             row["next"] = json!("inspect_batch");
+            row["command"] = json!(format!("gflow-rs batch status {owner}"));
         }
-        row["command"] = json!(format!("gflow-rs batch status {owner}"));
     }
     if matches!(
         row["state"].as_str(),

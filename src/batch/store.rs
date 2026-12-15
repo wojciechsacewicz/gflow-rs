@@ -612,6 +612,13 @@ impl Store {
                 break;
             }
         }
+        if !running && report["state"] == "ready" && report["next"].is_null() {
+            report["next"] = json!("resume_batch");
+            report["command"] = json!("gflow-rs batch run");
+            report["detail"] = json!(
+                "rows remain queued, rerun batch run with this batch id and the original jobs"
+            );
+        }
         report["runner_active"] = json!(running);
         Ok(report)
     }

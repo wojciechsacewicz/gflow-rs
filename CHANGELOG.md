@@ -1,3 +1,8 @@
+# 0.6.1
+
+- Deliver image results in the same run. Images now download through the signed-in browser, as `recover` already did. In 0.6.0, every image job ended in `delivery_failed` until you ran `recover`.
+- `batch status` now says how to continue a stopped batch: `next` is `resume_batch`. Rerun `batch run` with the same batch ID and jobs.
+
 # 0.6.0 · Quiet runs, reliable results
 
 **Start a job, get back to work, and pick up the verified files when they're ready.** This release brings the improvements developed since 0.5.5 into one upgrade. The command line works on its own. No always-on server or MCP configuration is required.
