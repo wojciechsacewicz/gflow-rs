@@ -62,6 +62,8 @@ async (op,j,parseCredits) => {
  }
  try{
    if(op==='projects'){
+     const tab=all('flow-home-page button[role=tab]').find(e=>icon(e,'grid_view'))
+     if(tab&&tab.getAttribute('aria-selected')!=='true'&&!all('a[href*="/project/"]').length)click(tab)
      for(let i=0;i<60&&!all('a[href*="/project/"]').length;i++)await sleep(40)
      return {projects:[...new Set(all('a[href*="/project/"]').map(a=>new URL(a.href).pathname.split('/')[2]).filter(id=>/^[\da-f-]{36}$/i.test(id)))]}
    }

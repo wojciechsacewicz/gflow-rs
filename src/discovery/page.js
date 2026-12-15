@@ -31,8 +31,17 @@ async (op,j) => {
   }
   try{
     if(op==='home'||op==='create'){
-      const buttons=()=>all('flow-projects-page button').filter(e=>icons(e).includes('add'))
-      await wait(()=>buttons().length,'project creation control missing')
+      const buttons=()=>all('flow-projects-grid button,flow-projects-page button').filter(e=>icons(e).includes('add'))
+      const tabs=()=>all('flow-home-page button[role=tab]').filter(e=>icons(e).includes('grid_view'))
+      await wait(()=>buttons().length||tabs().length,'project creation control missing')
+      if(!buttons().length&&tabs().length){
+        const tab=one(tabs(),'ambiguous projects tab')
+        if(tab.getAttribute('aria-selected')!=='true'){
+          checkTarget(tab)
+          tab.click()
+        }
+        await wait(()=>buttons().length,'project creation control missing')
+      }
       const button=one(buttons(),'ambiguous creation control')
       if(op==='create'){
         checkTarget(button)

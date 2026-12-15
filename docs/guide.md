@@ -44,6 +44,7 @@ Use a positional prompt or send JSON on stdin. Image prompts and offline plans a
 | [Export at another size](export.md) | `upscale plan`, `upscale options`, `upscale run` |
 | [Change a clip](clips.md) | `clip edit` or `clip extend` followed by `plan`, `check` or `run` |
 | [Work with local layers](design.md) | `design svg`, `design layers` |
+| [Manage session, cleanup and updates](setup.md#maintenance) | `login`, `logout`, `open [PROJECT]`, `clean [--older-than DAYS] [--yes]`, `update [--check]`, `uninstall [--keep-media] [--yes]` |
 
 ## Request fields
 
@@ -96,7 +97,7 @@ Images require a readable zero quote. A video needs one approved positive limit,
 
 ## Browser and files
 
-macOS and Windows default to headless operation. Linux defaults to a private Xvfb display. Set `GFLOW_RS_BROWSER=headless` to opt into native headless Chrome. There is no automatic browser switch. Chrome sync and extensions are disabled. The project UUID can appear in the browser's process arguments.
+macOS and Windows default to headless operation. Linux defaults to a private Xvfb display. Set `GFLOW_RS_BROWSER=headless` to opt into native headless Chrome. There is no automatic browser switch. The project UUID can appear in the browser's process arguments.
 
 A private Rust worker serializes jobs. Chrome closes after each response and before the next browser job. The Linux worker exits after 90 idle seconds. On macOS and Windows each worker exits after one request. Login state and localStorage persist in `~/.local/share/gflow-rs/profile`. The home directory comes from HOME or, when absent, USERPROFILE. Keep that directory private. Results, status reports and any local attachment copies live under `~/.local/share/gflow-rs/ID/`.
 

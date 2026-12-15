@@ -53,6 +53,31 @@ pub fn login() -> Result<Value> {
     Ok(result)
 }
 
+pub fn open_interactive(project: Option<Uuid>) -> Result<Value> {
+    ensure!(
+        io::stdin().is_terminal(),
+        "open requires an interactive terminal and a private display"
+    );
+    ensure!(
+        !cfg!(target_os = "linux")
+            || std::env::var_os("DISPLAY").is_some()
+            || std::env::var_os("WAYLAND_DISPLAY").is_some(),
+        "open requires a display"
+    );
+    let _ = crate::worker::send(&["stop"], Value::Null, None, vec![]);
+    let (dir, _lock) = profile()?;
+    let url = project.map_or_else(
+        || "https://flow.google.com/".to_owned(),
+        |id| format!("https://flow.google.com/project/{id}"),
+    );
+    let mut cmd = chrome(&dir, false)?;
+    cmd.arg(&url).stdin(Stdio::null());
+    eprintln!("Flow opened in Chrome. Close the browser window when finished.");
+    let mut child = cmd.spawn().context("browser launch failed")?;
+    let _ = child.wait();
+    Ok(json!({"opened":true,"url":url,"closed":true}))
+}
+
 fn wait_for_flow(browser: &mut Browser, origin: &str, timeout: Duration) -> Result<()> {
     let deadline = Instant::now() + timeout;
     let mut seen = browser.session.is_string();
@@ -114,7 +139,7 @@ fn wait_for_flow(browser: &mut Browser, origin: &str, timeout: Duration) -> Resu
                     attached = page["targetId"].clone();
                 }
                 let check = format!(
-                    r#"location.origin==={} && !document.querySelector('[role=dialog],flow-upload-consent-dialog') && !({}) && !!document.querySelector('flow-projects-page button, .settings-trigger-button')"#,
+                    r#"location.origin==={} && !document.querySelector('[role=dialog],flow-upload-consent-dialog') && !({}) && !!document.querySelector('flow-projects-page button, flow-projects-grid button, flow-home-page button[role=tab], .settings-trigger-button')"#,
                     json!(origin),
                     super::VISIBLE_CHALLENGE_JS
                 );

@@ -37,7 +37,7 @@ impl Mode {
     }
 }
 
-fn chrome(dir: &std::path::Path, private_display: bool) -> Result<Command> {
+pub(crate) fn chrome(dir: &std::path::Path, private_display: bool) -> Result<Command> {
     let binary = platform::browser()
         .context("Chrome not found, set GFLOW_RS_CHROME to an absolute executable path")?;
     let mut cmd = if cfg!(target_os = "linux") && private_display {
@@ -881,7 +881,7 @@ impl Browser {
     }
 }
 
-fn profile() -> Result<(PathBuf, fs::File)> {
+pub(crate) fn profile() -> Result<(PathBuf, fs::File)> {
     let root = home()?;
     let lock = crate::platform::file()
         .create(true)
@@ -899,7 +899,7 @@ fn profile() -> Result<(PathBuf, fs::File)> {
     Ok((dir, lock))
 }
 mod login;
-pub use login::login;
+pub use login::{login, open_interactive};
 
 #[cfg(test)]
 mod tests;

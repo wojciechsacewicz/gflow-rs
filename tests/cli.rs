@@ -319,3 +319,76 @@ fn legacy_pause_does_not_mask_job_status_or_duplicate_protection() {
     }
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn lifecycle_commands_enforce_dry_run_and_terminal_guards() {
+    let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let root = home.join(".local/share/gflow-rs");
+    std::fs::create_dir_all(root.join("profile")).unwrap();
+    std::fs::write(root.join("profile/cookies"), b"session").unwrap();
+    let done_id = uuid::Uuid::new_v4().to_string();
+    std::fs::create_dir_all(root.join(&done_id)).unwrap();
+    std::fs::write(
+        root.join(&done_id).join("status.json"),
+        r#"{"state":"complete"}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join(&done_id).join("result.png"), vec![7u8; 128]).unwrap();
+    let uncertain_id = uuid::Uuid::new_v4().to_string();
+    std::fs::create_dir_all(root.join(&uncertain_id)).unwrap();
+    std::fs::write(
+        root.join(&uncertain_id).join("status.json"),
+        r#"{"state":"submission_uncertain"}"#,
+    )
+    .unwrap();
+
+    let run_cli = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_gflow-rs"))
+            .args(args)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    let clean_dry = run_cli(&["clean"]);
+    assert!(clean_dry.status.success());
+    let clean_json: Value = serde_json::from_slice(&clean_dry.stdout).unwrap();
+    assert_eq!(clean_json["dry_run"], true);
+    assert_eq!(clean_json["jobs"], 1);
+    assert!(clean_json["bytes"].as_u64().unwrap() >= 128);
+    assert!(root.join(&done_id).exists());
+
+    let uninstall_dry = run_cli(&["uninstall"]);
+    assert!(uninstall_dry.status.success());
+    let uninstall_json: Value = serde_json::from_slice(&uninstall_dry.stdout).unwrap();
+    assert_eq!(uninstall_json["dry_run"], true);
+    assert_eq!(uninstall_json["keep_media"], false);
+
+    let keep_dry = run_cli(&["uninstall", "--keep-media"]);
+    assert!(keep_dry.status.success());
+    let keep_json: Value = serde_json::from_slice(&keep_dry.stdout).unwrap();
+    assert_eq!(keep_json["dry_run"], true);
+    assert_eq!(keep_json["keep_media"], true);
+    assert!(keep_json["bytes"].as_u64().unwrap() < uninstall_json["bytes"].as_u64().unwrap());
+
+    for args in [
+        &["logout"][..],
+        &["open"][..],
+        &["open", "not-a-uuid"][..],
+        &["clean", "--yes"][..],
+        &["clean", "--bad"][..],
+        &["uninstall", "--yes"][..],
+        &["uninstall", "--bad"][..],
+        &["update", "--bad"][..],
+    ] {
+        let out = run_cli(args);
+        assert!(!out.status.success(), "expected failure for {args:?}");
+    }
+    assert!(root.join("profile/cookies").exists());
+    assert!(root.join(&done_id).exists());
+    assert!(root.join(&uncertain_id).exists());
+
+    std::fs::remove_dir_all(home).unwrap();
+}

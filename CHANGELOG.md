@@ -1,3 +1,13 @@
+# 0.6.3
+
+- Support Google Flow's redesigned home page (`<flow-home-page>` and `<flow-projects-grid>`): `login`, `doctor live`, `projects` and `project create` now detect the new home layout and switch to the `grid_view` projects tab before locating the project list or New project button.
+- Add owner-only lifecycle CLI commands (not exposed over MCP):
+  - `gflow-rs logout` to stop any worker and clear the saved browser profile without deleting job receipts or media.
+  - `gflow-rs open [PROJECT]` to launch your Flow profile in a normal interactive Chrome window without remote debugging.
+  - `gflow-rs clean [--older-than DAYS] [--yes]` to preview or delete completed/terminal job folders while preserving the browser profile, batches, active jobs and uncertain receipts.
+  - `gflow-rs update [--check]` to check GitHub Releases and self-update with SHA-256 verification.
+  - `gflow-rs uninstall [--keep-media] [--yes]` to preview or remove local data and the executable while refusing to run during active work.
+
 # 0.6.2
 
 - Stop advertising Chrome as automation-controlled (`navigator.webdriver` is now `false` natively in both headed and headless launches, including `gflow-rs login`). Open normal browser windows instead of `--app=` standalone mode and align headless screen metrics with the window size.

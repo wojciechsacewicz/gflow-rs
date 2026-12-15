@@ -15,7 +15,7 @@ gflow-rs doctor
 gflow-rs plan image "A tiny lighthouse at dusk"
 ```
 
-Expect version 0.6.2 and a plan with `"submitted":false`. Planning never creates a Flow project. The installed binary runs without Node or Python.
+Expect version 0.6.3 and a plan with `"submitted":false`. Planning never creates a Flow project. The installed binary runs without Node or Python.
 
 ## Browser setup
 
@@ -34,3 +34,11 @@ For T3 Code, put the executable on PATH and install the [agent skill](../.agents
 Use the `next` field from `doctor` to guide the owner one step at a time. If online access is requested and sign-in is needed, offer to launch `gflow-rs login` with a terminal on their desktop. The owner signs into Google and handles any consent. The dedicated window closes once the project list or editor is ready. Closing it manually also triggers a saved-session check. Wait for `signed_in: true`. Skip login when a working profile already exists. Never copy browser credentials or accept terms for someone else. Refresh the installed skill after upgrading.
 
 Once online access is approved, `gflow-rs doctor live` and `gflow-rs projects` can verify access. Discover [models and options](discovery.md) before choosing settings. Stop after setup. Submitting a test prompt requires separate authorization.
+
+## Maintenance
+
+- `gflow-rs open [PROJECT]` opens your Flow profile in Chrome for manual inspection or account checks.
+- `gflow-rs logout` clears the saved browser profile while keeping downloaded media and job receipts.
+- `gflow-rs clean [--older-than DAYS]` previews cleanup of completed/terminal job folders (add `--yes` in an interactive terminal to delete; active and uncertain jobs are always preserved).
+- `gflow-rs update [--check]` checks GitHub Releases and replaces the binary after verifying its SHA-256 checksum.
+- `gflow-rs uninstall [--keep-media]` previews removal of local data and the executable (add `--yes` in an interactive terminal to confirm).

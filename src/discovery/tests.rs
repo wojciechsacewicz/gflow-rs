@@ -74,3 +74,19 @@ fn browser_reads_enabled_settings_and_rejects_an_overlay() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+#[ignore = "requires Chrome and an isolated network namespace"]
+fn redesigned_home_switches_to_projects_tab() -> Result<()> {
+    let id = Uuid::new_v4();
+    let html = r#"<flow-home-page>
+        <button role="tab" aria-selected="false" onclick="this.setAttribute('aria-selected','true');grid.hidden=false"><mat-icon>grid_view</mat-icon></button>
+        <flow-projects-grid id="grid" hidden><button><mat-icon>add</mat-icon>New project</button></flow-projects-grid>
+    </flow-home-page>"#;
+    let (mut b, origin) = browser::serve_test_page(html.into(), id, browser::Mode::Headless)?;
+    b.eval("history.replaceState(null,'','/'); true")?;
+    let script = include_str!("page.js").replace("https://flow.google.com", &origin);
+    let ready = b.eval(&format!("({script})('home', null)"))?;
+    assert_eq!(ready["ready"], true, "{ready}");
+    Ok(())
+}

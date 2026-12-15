@@ -10,6 +10,7 @@ mod dispatch;
 mod export;
 mod flow;
 mod job;
+mod lifecycle;
 mod mcp;
 mod project;
 mod request;
@@ -50,7 +51,7 @@ fn caps(mode: browser::Mode) -> Value {
         "video":{"model":VIDEO_MODEL,"aspects":&ASPECTS[..2],"resolution":VIDEO,
                  "max_credits":request::configured_budget().ok().flatten().unwrap_or(0),"duration":[3,15],"max_refs":7},
         "count":[1,2,3,4],"browser_mode":mode,"browser_reuse":false,"headless":mode==browser::Mode::Headless,"provider":"flow.google.com","live_verified":false,
-        "commands":["capabilities","login","stop","plan image|video","models image|video PROJECT","projects",
+        "commands":["capabilities","login","logout","open [PROJECT]","stop","clean [--older-than DAYS] [--yes]","uninstall [--keep-media] [--yes]","update [--check]","plan image|video","models image|video PROJECT","projects",
                     "check image|video","image","video","status [--progress] [ID]","mcp","options image|video PROJECT","credits","doctor [live [--deep PROJECT]]","project create",
                     "upload","library","download","recover","upscale plan|options|run","clip edit|extend plan|check|run","design svg|layers",
                     "batch plan|run|start","batch status|cancel|accept-partial ID"]
@@ -186,6 +187,16 @@ fn run(args: &[&str], mut input: Value) -> Result<Value> {
             worker::send(&["stop"], Value::Null, None, vec![])?;
             browser::login()
         }
+        ["logout"] => lifecycle::logout(),
+        ["open"] => browser::open_interactive(None),
+        ["open", project] => {
+            let id = Uuid::parse_str(project)?;
+            ensure!(!id.is_nil(), "empty project ID");
+            browser::open_interactive(Some(id))
+        }
+        ["clean", rest @ ..] => lifecycle::clean(rest),
+        ["uninstall", rest @ ..] => lifecycle::uninstall(rest),
+        ["update", rest @ ..] => lifecycle::update(rest),
         _ => {
             let mut result = dispatch::route(args, input)?;
             if result["status_write_failed"] == true {
