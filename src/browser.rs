@@ -247,7 +247,7 @@ impl Browser {
         if mode == Mode::Headless {
             cmd.arg("--headless");
         }
-        cmd.arg("about:blank");
+        cmd.arg(destination);
         let mut b = Self::spawn(cmd, project, mode, lock)?;
         let targets = b.call("Target.getTargets", json!({})).context(match mode {
             Mode::Headed => "cannot start headed browser, check display",
@@ -261,13 +261,6 @@ impl Browser {
         let page = pages.next().context("no browser page")?;
         ensure!(pages.next().is_none(), "unexpected extra browser page");
         b.attach_page(&page["targetId"])?;
-        if destination != "about:blank" {
-            let nav = b.call("Page.navigate", json!({"url":destination}))?;
-            ensure!(
-                nav["errorText"].is_null(),
-                "Chrome could not load the requested page"
-            );
-        }
         Ok(b)
     }
     fn attach_page(&mut self, id: &Value) -> Result<()> {
