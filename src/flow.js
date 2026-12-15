@@ -156,7 +156,7 @@ async (op,j,parseCredits) => {
    }
    if(op==='uploaded'){
      return {ids:imageTiles().filter(img=>{
-       const title=img.closest('flow-image-tile,[data-media-id]')?.querySelector('flow-tile-hover-footer .footer-title,.footer-title')?.textContent.trim()
+       const title=(img.closest('flow-image-tile')||img.parentElement)?.querySelector('flow-tile-hover-footer .footer-title,.footer-title')?.textContent.trim()
        return title===j.name||title===j.name.split('.')[0]
      }).map(img=>img.dataset.mediaId)}
    }

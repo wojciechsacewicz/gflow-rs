@@ -42,7 +42,7 @@ async (op,j)=>{
     const img=one(grid,'ambiguous project image')
     const token=thumb(img)
     if(!token)return false
-    const caption=img.closest('flow-image-tile,[data-media-id]')?.querySelector('flow-tile-hover-footer .footer-title,.footer-title')?.textContent.trim()||j.target.caption||''
+    const caption=(img.closest('flow-image-tile')||img.parentElement)?.querySelector('flow-tile-hover-footer .footer-title,.footer-title')?.textContent.trim()||j.target.caption||''
     return {query:caption.replace(/[.…]+$/u,'').replace(/\s+/gu,' ').trim().slice(0,200),token}
   }
   const selection=()=>{
