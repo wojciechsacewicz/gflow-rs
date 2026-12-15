@@ -10,7 +10,7 @@ async (operation, job, parseCredits) => {
   const guard = () => {
     if(location.origin !== 'https://flow.google.com' ||
       (path() !== project && path() !== project+'/edit/'+job.media_id)) fail('export target changed')
-    if(all('iframe[src*="recaptcha/api2/bframe"]').length) fail('security challenge')
+    if([...document.querySelectorAll('iframe[src*="recaptcha/api2/bframe"]')].some(e=>{const r=e.getBoundingClientRect();if(r.width<=10||r.height<=10)return false;for(let p=e;p;p=p.parentElement){const s=getComputedStyle(p);if(s.visibility==='hidden'||s.display==='none'||s.opacity==='0')return false}return true})) fail('security challenge')
     if(all('flow-upload-consent-dialog,.prompt-warning-button').length) fail('confirmation required')
   }
   const until = async (test, err) => {

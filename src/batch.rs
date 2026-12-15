@@ -316,6 +316,10 @@ impl Manifest {
                     .queue
                     .stop("batch row did not complete, inspect job status"));
             }
+            if self.queue.completed < self.queue.jobs.len() {
+                let sample = (Uuid::new_v4().as_u128() as u64) % 1001;
+                std::thread::sleep(Duration::from_millis(500 + sample));
+            }
         }
         match self.queue.state {
             Phase::Blocked => Err(self.queue.stop("batch row reservation failed")),

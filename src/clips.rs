@@ -167,12 +167,7 @@ pub fn run(browser: &mut Browser, action: &str, input: &Value, submit: bool) -> 
     };
     let result = (|| -> Result<()> {
         browser.check_before_submit(true)?;
-        for event in ["mousePressed", "mouseReleased"] {
-            browser.call(
-                "Input.dispatchMouseEvent",
-                json!({"type":event,"button":"left","clickCount":1,"x":point["x"],"y":point["y"]}),
-            )?;
-        }
+        browser.click_box(&point)?;
         diag["phase"] = json!("result");
         pending.finish(browser, &mut report, &mut diag)
     })();
@@ -211,9 +206,7 @@ impl Pending<'_> {
             if self.released.get().is_none() && started.elapsed() > Duration::from_secs(15) {
                 bail!("no matching clip submission observed, review Flow")
             }
-            if browser.eval("!!document.querySelector('iframe[src*=\"recaptcha/api2/bframe\"]')")?
-                == true
-            {
+            if browser.has_visible_challenge()? {
                 bail!("security challenge")
             }
             let frames = records::replies(browser, diag, state.accepted())?;

@@ -110,10 +110,7 @@ pub(super) fn source(browser: &mut Browser, req: &Request) -> Result<Uuid> {
             return Ok(id);
         }
     }
-    ensure!(
-        browser.eval("!!document.querySelector('iframe[src*=\"recaptcha/api2/bframe\"]')")? != true,
-        "security challenge"
-    );
+    ensure!(!browser.has_visible_challenge()?, "security challenge");
     bail!("clip not confirmed in project")
 }
 

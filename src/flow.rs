@@ -113,12 +113,7 @@ impl Reservation {
         save(&self.dir, &report)?;
         let point = b.action("confirm", plan)?;
         b.check_before_submit(plan["mode"] == "video")?;
-        for event in ["mousePressed", "mouseReleased"] {
-            b.call(
-                "Input.dispatchMouseEvent",
-                json!({"type":event,"button":"left","clickCount":1,"x":point["x"],"y":point["y"]}),
-            )?;
-        }
+        b.click_box(&point)?;
         Ok(())
     }
 }
@@ -144,7 +139,9 @@ pub fn execute(
     diag["phase"] = json!("preparing");
     let result = (|| -> Result<Value> {
         close_settings(b)?;
+        b.jitter(50, 120);
         b.action("focus", &plan)?;
+        b.jitter(40, 100);
         b.call("Input.insertText", json!({"text":job.prompt}))?;
         let bound = assets::attach(b, &job, &state.dir)?;
         let before = b.action("grid", &json!({"project":job.project,"baseline":true}))?;
@@ -152,11 +149,19 @@ pub fn execute(
             "Network.enable",
             json!({"maxResourceBufferSize":8388608,"maxTotalBufferSize":33554432}),
         )?;
-        let final_check = b.action("settings", &plan)?;
-        ensure!(final_check["credits"] == credits, "credit_guard");
-        close_settings(b)?;
+        let has_attachments = !job.refs.is_empty()
+            || !job.frames.is_empty()
+            || !job.ref_ids.is_empty()
+            || !job.frame_ids.is_empty()
+            || !job.characters.is_empty();
+        if has_attachments {
+            let final_check = b.action("settings", &plan)?;
+            ensure!(final_check["credits"] == credits, "credit_guard");
+            close_settings(b)?;
+        }
         plan["prompt"] = json!(job.prompt);
         b.action("submit", &plan)?;
+        b.jitter(60, 150);
         diag["phase"] = json!("submit");
         diag["before_click_ms"] = json!(start.elapsed().as_millis());
         let grid = b.watch_grid(job.project, job.duration.is_some())?;

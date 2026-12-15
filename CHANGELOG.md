@@ -1,3 +1,10 @@
+# 0.6.2
+
+- Stop advertising Chrome as automation-controlled (`navigator.webdriver` is now `false` natively in both headed and headless launches, including `gflow-rs login`). Open normal browser windows instead of `--app=` standalone mode and align headless screen metrics with the window size.
+- Drive Flow settings, composer focus, upload menu and clip submission with trusted CDP mouse events (`mouseMoved`, `mousePressed`, `mouseReleased` with randomized jitter) and keyboard slider steps instead of synthetic DOM `element.click()`.
+- Skip the redundant second settings-panel reopen on prompt-only jobs without attachments, add 0.5-1.5 s randomized pacing between consecutive batch rows, and require visible reCAPTCHA `bframe` dimensions before reporting a security challenge.
+- Verified with `./scripts/check --full`, offline Chrome 159 fingerprint checks, and `scripts/bench.py --guard`; signed-in Flow generation needs live verification on a freshly signed-in profile.
+
 # 0.6.1
 
 - Deliver image results in the same run. Images now download through the signed-in browser, as `recover` already did. In 0.6.0, every image job ended in `delivery_failed` until you ran `recover`.

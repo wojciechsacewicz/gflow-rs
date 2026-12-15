@@ -13,6 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) const VISIBLE_CHALLENGE_JS: &str = r#"[...document.querySelectorAll('iframe[src*="recaptcha/api2/bframe"]')].some(e=>{const r=e.getBoundingClientRect();if(r.width<=10||r.height<=10)return false;for(let p=e;p;p=p.parentElement){const s=getComputedStyle(p);if(s.visibility==='hidden'||s.display==='none'||s.opacity==='0')return false}return true})"#;
+
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
@@ -60,12 +62,13 @@ fn chrome(dir: &std::path::Path, private_display: bool) -> Result<Command> {
     cmd.args([
         "--no-first-run",
         "--no-default-browser-check",
-        "--disable-sync",
-        "--disable-extensions",
-    ])
-    .arg(format!("--user-data-dir={}", dir.display()))
-    .stdout(Stdio::null())
-    .stderr(Stdio::null());
+        "--disable-blink-features=AutomationControlled",
+    ]);
+    #[cfg(target_os = "linux")]
+    cmd.arg("--disable-dev-shm-usage");
+    cmd.arg(format!("--user-data-dir={}", dir.display()))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     Ok(cmd)
 }
 
@@ -206,6 +209,8 @@ pub struct Browser {
     pub submit_requests: usize,
     pub responses: Vec<Reply>,
     pub chooser: Option<u64>,
+    rng: u64,
+    cursor: (f64, f64),
     _lock: fs::File,
 }
 impl Drop for Browser {
@@ -240,12 +245,9 @@ impl Browser {
     ) -> Result<Self> {
         let mut cmd = chrome(&dir, mode == Mode::Headed)?;
         if mode == Mode::Headless {
-            cmd.arg("--headless").arg(destination);
-        } else if destination == "about:blank" {
-            cmd.arg(destination);
-        } else {
-            cmd.arg(format!("--app={destination}"));
+            cmd.arg("--headless");
         }
+        cmd.arg("about:blank");
         let mut b = Self::spawn(cmd, project, mode, lock)?;
         let targets = b.call("Target.getTargets", json!({})).context(match mode {
             Mode::Headed => "cannot start headed browser, check display",
@@ -259,6 +261,13 @@ impl Browser {
         let page = pages.next().context("no browser page")?;
         ensure!(pages.next().is_none(), "unexpected extra browser page");
         b.attach_page(&page["targetId"])?;
+        if destination != "about:blank" {
+            let nav = b.call("Page.navigate", json!({"url":destination}))?;
+            ensure!(
+                nav["errorText"].is_null(),
+                "Chrome could not load the requested page"
+            );
+        }
         Ok(b)
     }
     fn attach_page(&mut self, id: &Value) -> Result<()> {
@@ -268,6 +277,16 @@ impl Browser {
         )?["sessionId"]
             .clone();
         ensure!(self.session.is_string(), "missing browser session");
+        self.call(
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({"source":"if(navigator.webdriver)Object.defineProperty(Navigator.prototype,'webdriver',{get:()=>false})"}),
+        )?;
+        if self.mode == Mode::Headless {
+            self.call(
+                "Emulation.setDeviceMetricsOverride",
+                json!({"width":1440,"height":900,"deviceScaleFactor":1,"mobile":false,"screenWidth":1440,"screenHeight":1080}),
+            )?;
+        }
         Ok(())
     }
     fn spawn(mut cmd: Command, project: Option<Uuid>, mode: Mode, lock: fs::File) -> Result<Self> {
@@ -301,7 +320,9 @@ impl Browser {
         };
         #[cfg(windows)]
         let (process, socket) = Transport::spawn(cmd)?;
-        Ok(Self {
+        let seed = Uuid::new_v4().as_u128();
+        let rng = ((seed as u64) ^ ((seed >> 64) as u64)).max(1);
+        let mut browser = Self {
             #[cfg(test)]
             fixture: None,
             request_guard: None,
@@ -318,8 +339,15 @@ impl Browser {
             submit_requests: 0,
             responses: vec![],
             chooser: None,
+            rng,
+            cursor: (0.0, 0.0),
             _lock: lock,
-        })
+        };
+        browser.cursor = (
+            browser.rand_range(420, 980) as f64,
+            browser.rand_range(340, 720) as f64,
+        );
+        Ok(browser)
     }
     pub fn open(project: Option<Uuid>, mode: Mode) -> Result<Self> {
         let (dir, lock) = profile()?;
@@ -724,12 +752,133 @@ impl Browser {
         Self::action_result(reply["result"]["value"].take())
     }
 
-    pub fn action(&mut self, op: &str, data: &Value) -> Result<Value> {
-        let v = self.evaluate(
-            &format!("({})({},{})", self.action_source(), json!(op), data),
-            op == "upload",
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.rng;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.rng = x.max(1);
+        x.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn rand_range(&mut self, min: u64, max: u64) -> u64 {
+        if max <= min {
+            return min;
+        }
+        min + (self.next_u64() % (max - min + 1))
+    }
+
+    fn rand_unit(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 * (1.0 / ((1u64 << 53) as f64))
+    }
+
+    pub fn jitter(&mut self, min_ms: u64, max_ms: u64) {
+        let ms = self.rand_range(min_ms, max_ms);
+        if ms > 0 {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
+    }
+
+    pub fn click_point(&mut self, x: f64, y: f64) -> Result<()> {
+        let (sx, sy) = self.cursor;
+        let steps = 3u32;
+        for step in 1..=steps {
+            let t = f64::from(step) / f64::from(steps);
+            let wobble = if step < steps {
+                (self.rand_unit() - 0.5) * 8.0
+            } else {
+                0.0
+            };
+            let mx = sx + (x - sx) * t + wobble;
+            let my = sy + (y - sy) * t + wobble;
+            self.call(
+                "Input.dispatchMouseEvent",
+                json!({"type":"mouseMoved","x":mx,"y":my}),
+            )?;
+            self.jitter(8, 18);
+        }
+        self.call(
+            "Input.dispatchMouseEvent",
+            json!({"type":"mousePressed","button":"left","buttons":1,"clickCount":1,"x":x,"y":y}),
         )?;
-        Self::action_result(v)
+        self.jitter(25, 60);
+        self.call(
+            "Input.dispatchMouseEvent",
+            json!({"type":"mouseReleased","button":"left","buttons":0,"clickCount":1,"x":x,"y":y}),
+        )?;
+        self.cursor = (x, y);
+        Ok(())
+    }
+
+    pub fn click_box(&mut self, target: &Value) -> Result<()> {
+        let x = target["x"].as_f64().context("missing click x")?;
+        let y = target["y"].as_f64().context("missing click y")?;
+        let dx = target["w"].as_f64().map_or(0.0, |w| {
+            (self.rand_unit() * 2.0 - 1.0) * (w * 0.15).min(4.0)
+        });
+        let dy = target["h"].as_f64().map_or(0.0, |h| {
+            (self.rand_unit() * 2.0 - 1.0) * (h * 0.15).min(4.0)
+        });
+        self.click_point(x + dx, y + dy)
+    }
+
+    pub fn set_slider(&mut self, steps: u64) -> Result<()> {
+        for kind in ["keyDown", "keyUp"] {
+            self.call(
+                "Input.dispatchKeyEvent",
+                json!({"type":kind,"key":"Home","code":"Home","windowsVirtualKeyCode":36}),
+            )?;
+        }
+        self.jitter(20, 45);
+        for _ in 0..steps {
+            for kind in ["keyDown", "keyUp"] {
+                self.call(
+                    "Input.dispatchKeyEvent",
+                    json!({"type":kind,"key":"ArrowRight","code":"ArrowRight","windowsVirtualKeyCode":39}),
+                )?;
+            }
+            self.jitter(12, 28);
+        }
+        Ok(())
+    }
+
+    pub fn has_visible_challenge(&mut self) -> Result<bool> {
+        Ok(self.eval(VISIBLE_CHALLENGE_JS)? == true)
+    }
+
+    pub fn action(&mut self, op: &str, data: &Value) -> Result<Value> {
+        let mut payload = data.clone();
+        for step in 0..32 {
+            if step > 0
+                && let Some(map) = payload.as_object_mut()
+            {
+                map.insert("_resumed".into(), json!(true));
+            }
+            let v = self.evaluate(
+                &format!("({})({},{})", self.action_source(), json!(op), payload),
+                op == "upload",
+            )?;
+            if v["click"].is_object() {
+                self.click_box(&v["click"])?;
+                if v["done"] == true {
+                    return Ok(json!(true));
+                }
+                self.jitter(45, 110);
+                continue;
+            }
+            if v["slider"].is_object() {
+                let steps = v["slider"]["steps"]
+                    .as_u64()
+                    .context("missing slider steps")?;
+                self.click_box(&v["slider"]["box"])?;
+                self.jitter(30, 70);
+                self.set_slider(steps)?;
+                self.jitter(60, 130);
+                continue;
+            }
+            return Self::action_result(v);
+        }
+        bail!("Flow stopped: control did not settle")
     }
     fn action_result(v: Value) -> Result<Value> {
         if let Some(error) = v["error"].as_str() {

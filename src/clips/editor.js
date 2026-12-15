@@ -15,7 +15,7 @@ async (step, job, parseCredits) => {
   const verify = () => {
     if (location.origin !== 'https://flow.google.com' ||
         location.pathname.replace(/\/$/,'') !== '/project/'+job.project+'/edit/'+job.media_id) fail('wrong clip editor')
-    if (document.querySelector('iframe[src*="recaptcha/api2/bframe"]')) fail('security challenge')
+    if ([...document.querySelectorAll('iframe[src*="recaptcha/api2/bframe"]')].some(e=>{const r=e.getBoundingClientRect();if(r.width<=10||r.height<=10)return false;for(let p=e;p;p=p.parentElement){const s=getComputedStyle(p);if(s.visibility==='hidden'||s.display==='none'||s.opacity==='0')return false}return true})) fail('security challenge')
     if (all('[role=dialog],.prompt-warning-button,flow-upload-consent-dialog').length) fail('owner review required')
   }
   const wait = async (test, reason) => {
@@ -35,7 +35,7 @@ async (step, job, parseCredits) => {
     const rect=el.getBoundingClientRect()
     const x=rect.x+rect.width/2,y=rect.y+rect.height/2
     if(disabled(el) || !el.contains(document.elementFromPoint(x,y))) fail('blocked clip control')
-    return {x,y}
+    return {x,y,w:rect.width,h:rect.height}
   }
   const click = el => {
     verify()

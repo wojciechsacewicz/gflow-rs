@@ -119,7 +119,10 @@ pub(super) fn video(b: &mut Browser, project: Uuid, asset: Asset) -> Result<Sour
         }
         let source = wanted.and_then(|id| versions.remove(&id));
         if source.is_some() || start.elapsed() >= Duration::from_secs(2) {
-            let state=b.eval(r#"({origin:location.origin,path:location.pathname,challenge:!!document.querySelector('iframe[src*="recaptcha/api2/bframe"]')})"#)?;
+            let state = b.eval(&format!(
+                r#"({{origin:location.origin,path:location.pathname,challenge:({})}})"#,
+                crate::browser::VISIBLE_CHALLENGE_JS
+            ))?;
             ensure!(state["challenge"] != true, "security challenge");
             ensure!(
                 state["origin"] != "https://accounts.google.com" && state["path"] != "/about",

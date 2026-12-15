@@ -23,6 +23,16 @@ fn chrome_blank_page_both_modes() -> Result<()> {
             "about:blank",
         )?;
         assert_eq!(browser.eval("location.href")?, "about:blank");
+        assert_eq!(browser.eval("Boolean(navigator.webdriver)")?, false);
+        assert_eq!(
+            browser.eval("matchMedia('(display-mode: browser)').matches")?,
+            true
+        );
+        assert_eq!(
+            browser
+                .eval("window.outerWidth <= screen.width && window.outerHeight <= screen.height")?,
+            true
+        );
         let pid = browser.process.id();
         let children = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))?;
         let display = children.split_whitespace().find(|child| {
@@ -382,5 +392,54 @@ fn retrieves_original_image_in_its_project() -> Result<()> {
         b.original_bytes(&format!("{origin}/asb/sample=s0"))
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "real Chrome on loopback only"]
+fn trusted_clicks_and_hidden_bframe() -> Result<()> {
+    let id = Uuid::new_v4();
+    let html = r#"
+        <div id="hiddenWrap" style="opacity:0;visibility:hidden;position:fixed;top:0;left:0">
+          <iframe id="bf" src="https://example.invalid/recaptcha/api2/bframe" width="300" height="300"></iframe>
+        </div>
+        <button class="settings-trigger-button" onclick="panel.hidden=!panel.hidden">Settings</button>
+        <div id="panel" class="cdk-overlay-pane" hidden>
+          <div role="radiogroup">
+            <button role="radio" aria-checked="true"><mat-icon>image</mat-icon></button>
+            <button role="radio" aria-checked="false"><mat-icon>videocam</mat-icon></button>
+          </div>
+          <div role="radiogroup">
+            <button role="radio" aria-checked="false" onclick="this.setAttribute('aria-checked','true')"><mat-icon>crop_square</mat-icon></button>
+          </div>
+          <div role="radiogroup">
+            <button role="radio" aria-checked="true">x1</button>
+          </div>
+          <button>Studio<mat-icon>arrow_drop_down</mat-icon></button>
+          <flow-credit-cost-label class="settings-credit-cost">0</flow-credit-cost-label>
+        </div>
+        <div id="draft" contenteditable="true" style="width:200px;height:40px"></div>
+        <script>
+          window.trustedClicks = 0;
+          window.moves = 0;
+          document.addEventListener('mousemove', e => { if (e.isTrusted) window.moves++; });
+          document.addEventListener('click', e => { if (e.isTrusted) window.trustedClicks++; });
+        </script>
+    "#;
+    let (mut b, _) = serve_test_page(html.into(), id, Mode::Headless)?;
+    assert_eq!(b.eval("Boolean(navigator.webdriver)")?, false);
+    assert!(!b.has_visible_challenge()?);
+    let check = b.action(
+        "settings",
+        &json!({"project":id,"mode":"image","model":"Studio","aspect":"1:1","count":1}),
+    )?;
+    assert_eq!(check["credits"], 0);
+    assert!(b.eval("window.trustedClicks")?.as_u64().unwrap_or(0) >= 2);
+    assert!(b.eval("window.moves")?.as_u64().unwrap_or(0) >= 6);
+    b.action("closed", &json!({"project":id}))?;
+    b.eval("hiddenWrap.style.opacity='1';hiddenWrap.style.visibility='visible';true")?;
+    assert!(b.has_visible_challenge()?);
+    let err = b.action("focus", &json!({"project":id})).unwrap_err();
+    assert!(err.to_string().contains("security challenge"), "{err}");
     Ok(())
 }

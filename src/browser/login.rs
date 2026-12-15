@@ -114,8 +114,9 @@ fn wait_for_flow(browser: &mut Browser, origin: &str, timeout: Duration) -> Resu
                     attached = page["targetId"].clone();
                 }
                 let check = format!(
-                    r#"location.origin==={} && !document.querySelector('[role=dialog],flow-upload-consent-dialog,iframe[src*="recaptcha/api2/bframe"]') && !!document.querySelector('flow-projects-page button, .settings-trigger-button')"#,
-                    json!(origin)
+                    r#"location.origin==={} && !document.querySelector('[role=dialog],flow-upload-consent-dialog') && !({}) && !!document.querySelector('flow-projects-page button, .settings-trigger-button')"#,
+                    json!(origin),
+                    super::VISIBLE_CHALLENGE_JS
                 );
                 if browser
                     .call_until(
