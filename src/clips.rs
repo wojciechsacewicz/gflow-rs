@@ -97,7 +97,11 @@ fn editor(browser: &mut Browser, step: &str, data: &Value) -> Result<Value> {
         include_str!("credits.js")
     ))?;
     if let Some(message) = result["error"].as_str() {
-        bail!("clip editor: {message}")
+        let diag = browser::format_dom_diag(&result["dom"]);
+        if diag.is_empty() {
+            bail!("clip editor: {message}")
+        }
+        bail!("clip editor: {message} ({diag})")
     }
     Ok(result)
 }

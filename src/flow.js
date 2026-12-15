@@ -3,6 +3,7 @@ async (op,j,parseCredits) => {
  const fail = error => {throw {error}}
  const visible = e => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden'
  const all = (s,p=document) => [...p.querySelectorAll(s)].filter(visible)
+ const ladder = (...tiers) => { for (const t of tiers) { const a = t(); if (a.length) return a } return [] }
  const challenge = () => [...document.querySelectorAll('iframe[src*="recaptcha/api2/bframe"]')].some(e=>{
    const r=e.getBoundingClientRect()
    if(r.width<=10||r.height<=10)return false
@@ -16,6 +17,11 @@ async (op,j,parseCredits) => {
    node.querySelectorAll('mat-icon,.google-symbols').forEach(i=>i.remove())
    return node.textContent.replace(/\s+/g,' ').trim()
  }
+ const diag = () => ({
+   tags:[...new Set([...document.querySelectorAll('*')].filter(e=>e.tagName.startsWith('FLOW-')&&visible(e)).map(e=>e.tagName.toLowerCase()))].sort().slice(0,20),
+   icons:[...new Set(all('mat-icon,.google-symbols').map(e=>e.textContent.trim()).filter(t=>/^[a-z0-9_]{1,32}$/.test(t)))].sort().slice(0,20),
+   roles:[...new Set(all('[role]').map(e=>(e.getAttribute('role')||'').trim().toLowerCase()).filter(r=>/^[a-z-]{1,24}$/.test(r)))].sort().slice(0,16)
+ })
  const wait = async (test,what,tries=100) => {
    for(let i=0;i<tries;i++){
      if(location.origin!=='https://flow.google.com'||location.pathname!=='/project/'+j.project)fail('project changed')
@@ -38,7 +44,11 @@ async (op,j,parseCredits) => {
    return {x,y,w:r.width,h:r.height}
  }
  const click = (e,done=false) => { throw {click:box(e),done} }
- const pane = () => one(all('.cdk-overlay-pane').filter(e=>all('[role=radiogroup]',e).length),'settings panel')
+ const panes = () => ladder(
+   ()=>all('.cdk-overlay-pane').filter(e=>all('[role=radiogroup]',e).length),
+   ()=>all('[role=menu],[role=listbox]').filter(e=>all('[role=radiogroup]',e).length)
+ )
+ const pane = () => one(panes(),'settings panel')
  const radios = () => all('[role=radio]',pane())
  const selected = e => e.getAttribute('aria-checked')==='true'
  const verify=[]
@@ -50,19 +60,48 @@ async (op,j,parseCredits) => {
  }
  const byIcon = v => select(()=>one(radios().filter(e=>icon(e,v)),v),v)
  const token = v => select(()=>one(radios().filter(e=>label(e).toLowerCase()===v.toLowerCase()),'setting '+v),'setting '+v)
+ const settingsButtons=()=>ladder(
+   ()=>all('.settings-trigger-button'),
+   ()=>all('button').filter(e=>icon(e,'tune')||icon(e,'sliders'))
+ )
  const uploadMenus=()=>all('button.mat-mdc-menu-trigger,button[aria-haspopup=menu]').filter(e=>!e.closest('flow-prompt-box')&&icon(e,'add'))
+ const ingredientsButtons=()=>ladder(
+   ()=>all('flow-prompt-box button.add-menu-trigger'),
+   ()=>all('button.add-menu-trigger')
+ )
  const editor = () => one(all('[contenteditable=true]'),'composer')
- const chips = () => all('flow-prompt-box button.chip-container:has(img),.mention-chip')
- const picker = () => one(all('button:not(.aspect-ratio-menu-trigger)',pane()).filter(e=>icon(e,'arrow_drop_down')),'model picker')
+ const chips = () => ladder(
+   ()=>all('flow-prompt-box button.chip-container:has(img),.mention-chip'),
+   ()=>all('button.chip-container:has(img),.mention-chip')
+ )
+ const imageTiles = () => ladder(
+   ()=>all('flow-image-tile img[data-media-id]'),
+   ()=>all('img[data-media-id]')
+ )
+ const aspectTriggers = root => ladder(
+   ()=>all('.aspect-ratio-menu-trigger',root),
+   ()=>all('button',root).filter(e=>icon(e,'arrow_drop_down')&&/\d+:\d+/.test(label(e)))
+ )
+ const creditLabels = root => ladder(
+   ()=>all('flow-credit-cost-label.settings-credit-cost',root),
+   ()=>all('flow-credit-cost-label',root)
+ )
+ const picker = () => {
+   const aspects=new Set(aspectTriggers(pane()))
+   return one(all('button:not(.aspect-ratio-menu-trigger)',pane()).filter(e=>!aspects.has(e)&&icon(e,'arrow_drop_down')),'model picker')
+ }
  const video=j.mode==='video'
  const quote=()=>{
-   const entries=all('flow-credit-cost-label.settings-credit-cost',pane())
+   const entries=creditLabels(pane())
    if(entries.length!==1)return null
    return parseCredits(label(entries[0]),j.count).credits
  }
  try{
    if(op==='projects'){
-     const tab=all('flow-home-page button[role=tab]').find(e=>icon(e,'grid_view'))
+     const tab=ladder(
+       ()=>all('flow-home-page button[role=tab]').filter(e=>icon(e,'grid_view')),
+       ()=>all('[role=tab]').filter(e=>icon(e,'grid_view'))
+     )[0]
      if(tab&&tab.getAttribute('aria-selected')!=='true'&&!all('a[href*="/project/"]').length)click(tab)
      for(let i=0;i<60&&!all('a[href*="/project/"]').length;i++)await sleep(40)
      return {projects:[...new Set(all('a[href*="/project/"]').map(a=>new URL(a.href).pathname.split('/')[2]).filter(id=>/^[\da-f-]{36}$/i.test(id)))]}
@@ -70,17 +109,17 @@ async (op,j,parseCredits) => {
    await wait(()=>true,'project')
    if(op==='closed'){
      await wait(()=>!all('.cdk-overlay-pane [role=menuitem]').length,'model menu still open')
-     const closed=()=>!all('.cdk-overlay-pane [role=radiogroup],.cdk-overlay-backdrop').length
-     if(!j._resumed&&all('.cdk-overlay-pane [role=radiogroup]').length)click(one(all('.settings-trigger-button'),'settings'))
+     const closed=()=>!panes().length&&!all('.cdk-overlay-backdrop').length
+     if(!j._resumed&&panes().length)click(one(settingsButtons(),'settings'))
      await wait(closed,'settings still open')
      return true
    }
    if(op==='grid'){
-     const pending=all('flow-pending-tile').length
-     const tiles=j.poll&&(pending||j.video)?[]:all('flow-image-tile img[data-media-id]')
+     const pending=all('flow-pending-tile,[data-pending-tile]').length
+     const tiles=j.poll&&(pending||j.video)?[]:imageTiles()
        .filter(e=>!j.poll||!window.__gflowErrors?.prior?.has(e.dataset.mediaId))
        .map(e=>[e.dataset.mediaId,j.baseline?'':e.currentSrc||e.src])
-     const errors=all('flow-error-tile,flow-failed-tile')
+     const errors=all('flow-error-tile,flow-failed-tile,[data-error-tile]')
      const key=e=>e.dataset.mediaId||e.dataset.workflowId||e.querySelector('[data-media-id]')?.dataset.mediaId
      if(j.baseline)window.__gflowErrors={prior:new Set(tiles.map(t=>t[0])),nodes:new WeakSet(errors),ids:new Set(errors.map(key).filter(Boolean))}
      const baseline=window.__gflowErrors
@@ -109,19 +148,20 @@ async (op,j,parseCredits) => {
      return true
    }
    if(op==='doctor'){
-     const controls={composer:all('[contenteditable=true]').length===1,settings:all('.settings-trigger-button').length===1,
-       upload:uploadMenus().length===1,ingredients:all('flow-prompt-box button.add-menu-trigger').length===1,
+     const controls={composer:all('[contenteditable=true]').length===1,settings:settingsButtons().length===1,
+       upload:uploadMenus().length===1,ingredients:ingredientsButtons().length===1,
        submit:all('button').filter(e=>icon(e,'arrow_forward')).length===1}
-     return {controls,ready:Object.values(controls).every(Boolean),submitted:false}
+     const ready=Object.values(controls).every(Boolean)
+     return ready?{controls,ready,submitted:false}:{controls,ready,submitted:false,dom:diag()}
    }
    if(op==='uploaded'){
-     return {ids:all('flow-image-tile img[data-media-id]').filter(img=>{
-       const title=img.closest('flow-image-tile').querySelector('flow-tile-hover-footer .footer-title')?.textContent.trim()
+     return {ids:imageTiles().filter(img=>{
+       const title=img.closest('flow-image-tile,[data-media-id]')?.querySelector('flow-tile-hover-footer .footer-title,.footer-title')?.textContent.trim()
        return title===j.name||title===j.name.split('.')[0]
      }).map(img=>img.dataset.mediaId)}
    }
    if(op==='upload'){
-     const items=()=>all('.cdk-overlay-pane [role=menuitem]').filter(e=>icon(e,'upload'))
+     const items=()=>all('.cdk-overlay-pane [role=menuitem],[role=menuitem]').filter(e=>icon(e,'upload'))
      if(!j._resumed)click(one(uploadMenus(),'upload toolbar'))
      await wait(()=>items().length,'upload item')
      click(one(items(),'upload item'),true)
@@ -147,18 +187,18 @@ async (op,j,parseCredits) => {
        return button.contains(document.elementFromPoint(x,y))?{x,y,w:rect.width,h:rect.height}:false
      },'submit button blocked',op==='confirm'?1:100)
    }
-   const opened=()=>all('.cdk-overlay-pane [role=radiogroup]').length&&all('.cdk-overlay-pane [role=radio]').some(e=>icon(e,video?'videocam':'image'))
+   const opened=()=>panes().length&&all('[role=radio]',pane()).some(e=>icon(e,video?'videocam':'image'))
    if(!j._resumed){
-     await wait(()=>!all('.cdk-overlay-pane [role=radiogroup]').length,'previous settings still open')
-     await wait(()=>all('.settings-trigger-button').length,'settings unavailable')
-     click(one(all('.settings-trigger-button'),'settings'))
+     await wait(()=>!panes().length,'previous settings still open')
+     await wait(()=>settingsButtons().length,'settings unavailable')
+     click(one(settingsButtons(),'settings'))
    }
    await wait(opened,'settings panel')
    await byIcon(video?'videocam':'image')
    if(video)await byIcon(j.refs?'chrome_extension':'crop_free')
    const normalize=s=>s.replace(/^[^\p{L}\p{N}]+/u,'').trim()
    const match=e=>normalize(label(e))===normalize(j.model)
-   const menuItems=()=>all('.cdk-overlay-pane [role=menuitem]')
+   const menuItems=()=>ladder(()=>all('.cdk-overlay-pane [role=menuitem]'),()=>all('[role=menuitem]'))
    if(op==='models'){
      if(!menuItems().length)click(picker())
      await wait(()=>menuItems().length,'model menu')
@@ -181,7 +221,7 @@ async (op,j,parseCredits) => {
      if(!levels.includes(j.thinking))fail('thinking unavailable')
      await select(()=>options[levels.indexOf(j.thinking)],'thinking')
    }
-   const dropdown=()=>all('.aspect-ratio-menu-trigger',pane())[0]
+   const dropdown=()=>aspectTriggers(pane())[0]
    const ratio=e=>label(e).match(/\d+:\d+/)?.[0]===j.aspect
    if(dropdown()){
      if(!ratio(dropdown())){
@@ -196,16 +236,20 @@ async (op,j,parseCredits) => {
      await byIcon({'1:1':'crop_square','16:9':'crop_16_9','9:16':'crop_9_16','4:3':'crop_landscape','3:4':'crop_portrait'}[j.aspect]||'missing_aspect')
    }
    if(video){
-     const slider=one(all('flow-duration-slider input[type=range]',pane()),'duration slider')
+     const slider=one(ladder(()=>all('flow-duration-slider input[type=range]',pane()),()=>all('input[type=range]',pane())),'duration slider')
      if(slider.min!=='0'||!['7','12'].includes(slider.max)||slider.step!=='1'||j.duration-3>Number(slider.max))fail('duration unavailable')
      if(Number(slider.value)!==j.duration-3)throw {slider:{box:box(slider),steps:j.duration-3}}
-     const bound=()=>Number(slider.value)===j.duration-3&&all('.duration-slider-value',pane()).some(e=>Number(label(e).match(/^\d+/)?.[0])===j.duration)
+     const bound=()=>{
+       if(Number(slider.value)!==j.duration-3)return false
+       const values=ladder(()=>all('.duration-slider-value',pane()),()=>[slider.closest('flow-duration-slider')||slider.parentElement].filter(Boolean))
+       return values.some(e=>(label(e).match(/\d+/g)||[]).some(n=>Number(n)===j.duration))
+     }
      await wait(bound,'duration readback')
      verify.push(bound)
    }
    if(j.resolution)await token(j.resolution)
    await token('x'+j.count)
-   await wait(()=>all('flow-credit-cost-label.settings-credit-cost',pane()).length,'missing credit quote')
+   await wait(()=>creditLabels(pane()).length,'missing credit quote')
    if(!match(picker()))fail('model changed')
    const credits=quote()
    await sleep((video?320:90)+Math.floor(Math.random()*(video?110:60)))
@@ -215,6 +259,6 @@ async (op,j,parseCredits) => {
  }catch(e){
    if(e?.click)return e.done?{click:e.click,done:true}:{click:e.click}
    if(e?.slider)return {slider:e.slider}
-   return {error:e.error||'unexpected composer state'}
+   return {error:e.error||'unexpected composer state',dom:diag()}
  }
 }

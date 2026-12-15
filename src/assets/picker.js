@@ -1,6 +1,7 @@
 async (op,j)=>{
   const fail=error=>{throw {error}}
   const all=(selector,root=document)=>[...root.querySelectorAll(selector)].filter(e=>e.getClientRects().length&&getComputedStyle(e).visibility==='visible')
+  const ladder=(...tiers)=>{for(const t of tiers){const a=t();if(a.length)return a}return []}
   const one=(a,error)=>a.length===1?a[0]:fail(error)
   const picker='flow-add-menu-popover-content'
   const guard=()=>{
@@ -23,7 +24,7 @@ async (op,j)=>{
   const click=e=>{guard();if(!enabled(e))fail('attachment control unavailable');e.click()}
   const thumb=img=>img?.getAttribute('src')?.match(/\/asb\/([A-Za-z0-9_-]+)/)?.[1]||''
   const snapshot=()=>[
-    ...all('flow-prompt-box button.chip-container:has(img)').map(e=>({kind:'media',thumb:thumb(e.querySelector('img'))})),
+    ...ladder(()=>all('flow-prompt-box button.chip-container:has(img)'),()=>all('button.chip-container:has(img)')).map(e=>({kind:'media',thumb:thumb(e.querySelector('img'))})),
     ...all('.mention-chip').map(e=>({kind:e.dataset.referenceType,name:e.textContent.trim().replace(/^@/,'').trim(),id:e.dataset.entityId||''}))
   ]
   const existing=(current=snapshot())=>{
@@ -35,13 +36,13 @@ async (op,j)=>{
   const same=(a,b)=>a.toLowerCase()===b.toLowerCase()
   const resolve=()=>{
     if(j.target.character)return {query:j.target.character}
-    const grid=all('flow-image-tile img[data-media-id]').filter(e=>e.dataset.mediaId===j.target.media)
+    const grid=ladder(()=>all('flow-image-tile img[data-media-id]'),()=>all('img[data-media-id]')).filter(e=>e.dataset.mediaId===j.target.media)
     if(!grid.length&&j.target.caption)return {query:j.target.caption}
     if(!grid.length)return false
     const img=one(grid,'ambiguous project image')
     const token=thumb(img)
     if(!token)return false
-    const caption=img.closest('flow-image-tile').querySelector('flow-tile-hover-footer .footer-title')?.textContent.trim()||j.target.caption||''
+    const caption=img.closest('flow-image-tile,[data-media-id]')?.querySelector('flow-tile-hover-footer .footer-title,.footer-title')?.textContent.trim()||j.target.caption||''
     return {query:caption.replace(/[.…]+$/u,'').replace(/\s+/gu,' ').trim().slice(0,200),token}
   }
   const selection=()=>{
@@ -70,11 +71,11 @@ async (op,j)=>{
       if(all(picker).length)fail('picker already open')
       const target=await wait(resolve,'project image not in the visible grid')
       if(j.frame){
-        const empty=all('flow-prompt-box button.empty-chip')
+        const empty=ladder(()=>all('flow-prompt-box button.empty-chip'),()=>all('button.empty-chip'))
         if(empty.length!==2-j.previous.length)fail('unexpected frame slots')
         click(empty[0])
       }else if(!j.target.character){
-        click(one(all('flow-prompt-box button.add-menu-trigger'),'add ingredients'))
+        click(one(ladder(()=>all('flow-prompt-box button.add-menu-trigger'),()=>all('button.add-menu-trigger')),'add ingredients'))
       }else{
         const editor=one(all('[contenteditable=true]'),'composer unavailable')
         editor.focus()

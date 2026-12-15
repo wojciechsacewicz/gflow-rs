@@ -186,7 +186,11 @@ fn menu(b: &mut Browser, step: &str, spec: &Value) -> Result<Value> {
         include_str!("credits.js")
     ))?;
     if let Some(error) = v["error"].as_str() {
-        bail!("Flow stopped: {error}")
+        let diag = browser::format_dom_diag(&v["dom"]);
+        if diag.is_empty() {
+            bail!("Flow stopped: {error}")
+        }
+        bail!("Flow stopped: {error} ({diag})")
     }
     Ok(v)
 }

@@ -1,6 +1,8 @@
 async (op,j) => {
   const fail=error=>{throw {error}}
-  const all=(s,p=document)=>[...p.querySelectorAll(s)].filter(e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden')
+  const visible=e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden'
+  const all=(s,p=document)=>[...p.querySelectorAll(s)].filter(visible)
+  const ladder=(...tiers)=>{for(const t of tiers){const a=t();if(a.length)return a}return []}
   const one=(a,error)=>a.length===1?a[0]:fail(error)
   const enabled=e=>!e.disabled&&e.getAttribute('aria-disabled')!=='true'
   const icons=e=>all('mat-icon,.google-symbols',e).map(i=>i.textContent.trim())
@@ -9,6 +11,11 @@ async (op,j) => {
     node.querySelectorAll('mat-icon,.google-symbols').forEach(i=>i.remove())
     return node.textContent.replace(/\s+/g,' ').trim()
   }
+  const diag=()=>({
+    tags:[...new Set([...document.querySelectorAll('*')].filter(e=>e.tagName.startsWith('FLOW-')&&visible(e)).map(e=>e.tagName.toLowerCase()))].sort().slice(0,20),
+    icons:[...new Set(all('mat-icon,.google-symbols').map(e=>e.textContent.trim()).filter(t=>/^[a-z0-9_]{1,32}$/.test(t)))].sort().slice(0,20),
+    roles:[...new Set(all('[role]').map(e=>(e.getAttribute('role')||'').trim().toLowerCase()).filter(r=>/^[a-z-]{1,24}$/.test(r)))].sort().slice(0,16)
+  })
   const route=j?.project?'/project/'+j.project:'/'
   const guard=()=>{
     if(location.origin!=='https://flow.google.com')fail('unexpected origin')
@@ -31,8 +38,14 @@ async (op,j) => {
   }
   try{
     if(op==='home'||op==='create'){
-      const buttons=()=>all('flow-projects-grid button,flow-projects-page button').filter(e=>icons(e).includes('add'))
-      const tabs=()=>all('flow-home-page button[role=tab]').filter(e=>icons(e).includes('grid_view'))
+      const buttons=()=>ladder(
+        ()=>all('flow-projects-grid button,flow-projects-page button').filter(e=>icons(e).includes('add')),
+        ()=>all('button').filter(e=>!e.closest('header,nav,[role=banner],flow-prompt-box')&&icons(e).includes('add'))
+      )
+      const tabs=()=>ladder(
+        ()=>all('flow-home-page button[role=tab]').filter(e=>icons(e).includes('grid_view')),
+        ()=>all('[role=tab]').filter(e=>icons(e).includes('grid_view'))
+      )
       await wait(()=>buttons().length||tabs().length,'project creation control missing')
       if(!buttons().length&&tabs().length){
         const tab=one(tabs(),'ambiguous projects tab')
@@ -50,7 +63,10 @@ async (op,j) => {
       return {ready:true}
     }
     if(op==='select_title'||op==='check_title'){
-      const titles=()=>all('flow-editable-text input')
+      const titles=()=>ladder(
+        ()=>all('flow-editable-text input'),
+        ()=>all('header input:not([type=search]):not([type=hidden]),[role=banner] input:not([type=search]):not([type=hidden])')
+      )
       await wait(()=>titles().length,'project title unavailable')
       const field=one(titles(),'ambiguous project title')
       checkTarget(field)
@@ -63,20 +79,35 @@ async (op,j) => {
       return {ready:true}
     }
     if(op!=='options')fail('invalid operation')
-    const panes=()=>all('.cdk-overlay-pane').filter(p=>all('[role=radiogroup]',p).length)
+    const panes=()=>ladder(
+      ()=>all('.cdk-overlay-pane').filter(p=>all('[role=radiogroup]',p).length),
+      ()=>all('[role=menu],[role=listbox]').filter(p=>all('[role=radiogroup]',p).length)
+    )
     const panel=()=>one(panes(),'ambiguous settings')
+    const aspectTriggers=root=>ladder(
+      ()=>all('.aspect-ratio-menu-trigger',root),
+      ()=>all('button',root).filter(e=>icons(e).includes('arrow_drop_down')&&/\d+:\d+/.test(label(e)))
+    )
+    const creditLabels=root=>ladder(
+      ()=>all('flow-credit-cost-label.settings-credit-cost',root),
+      ()=>all('flow-credit-cost-label',root)
+    )
     const sameModel=()=>{
-      const buttons=all('button:not(.aspect-ratio-menu-trigger)',panel()).filter(e=>icons(e).includes('arrow_drop_down'))
+      const aspects=new Set(aspectTriggers(panel()))
+      const buttons=all('button:not(.aspect-ratio-menu-trigger)',panel()).filter(e=>!aspects.has(e)&&icons(e).includes('arrow_drop_down'))
       return buttons.length===1&&label(buttons[0])===j.model
     }
-    await wait(()=>sameModel()&&all('flow-credit-cost-label.settings-credit-cost',panel()).length,'model settings unavailable')
+    await wait(()=>sameModel()&&creditLabels(panel()).length,'model settings unavailable')
     const groups=all('[role=radiogroup]',panel()).map(g=>all('[role=radio]',g))
     const radios=groups.flat().filter(enabled)
     const tokens=radios.map(label)
     const unique=items=>[...new Set(items)]
     const resolution=unique(tokens.filter(s=>/^\d+(?:\.\d+)?[kp]$/i.test(s)))
     const count=unique(tokens.filter(s=>/^x\d+$/i.test(s)).map(s=>Number(s.slice(1))))
-    const scales=all('flow-duration-slider input[type=range]',panel()).filter(enabled)
+    const scales=ladder(
+      ()=>all('flow-duration-slider input[type=range]',panel()).filter(enabled),
+      ()=>all('input[type=range]',panel()).filter(enabled)
+    )
     let duration=unique(tokens.filter(s=>/^\d+s$/i.test(s)).map(s=>Number(s.slice(0,-1))))
     if(scales.length===1&&scales[0].min==='0'&&['7','12'].includes(scales[0].max)&&scales[0].step==='1'){
       duration=Array.from({length:Number(scales[0].max)+1},(_,i)=>i+3)
@@ -90,8 +121,11 @@ async (op,j) => {
     }
     const ratios={crop_square:'1:1',crop_16_9:'16:9',crop_9_16:'9:16',crop_landscape:'4:3',crop_portrait:'3:4'}
     let aspects=unique(radios.flatMap(icons).map(icon=>ratios[icon]).filter(Boolean))
-    const triggers=all('.aspect-ratio-menu-trigger',panel())
-    const menu=()=>all('.cdk-overlay-pane [role=menuitemradio]')
+    const triggers=aspectTriggers(panel())
+    const menu=()=>ladder(
+      ()=>all('.cdk-overlay-pane [role=menuitemradio]'),
+      ()=>all('[role=menuitemradio]')
+    )
     if(triggers.length){
       if(menu().length)fail('another aspect menu already open')
       const toggle=one(triggers,'ambiguous aspect control')
@@ -103,5 +137,5 @@ async (op,j) => {
     if(!sameModel()||!aspects.length||!count.length)fail('incomplete or changed settings')
     return {project:j.project,model:j.model,mode:j.mode,references:j.references,aspect_menu:!!triggers.length,
       aspects,count,resolution,thinking,duration,submitted:false,source:'composer'}
-  }catch(e){return {error:e.error||'unrecognized Flow page'}}
+  }catch(e){return {error:e.error||'unrecognized Flow page',dom:diag()}}
 }

@@ -139,7 +139,7 @@ fn wait_for_flow(browser: &mut Browser, origin: &str, timeout: Duration) -> Resu
                     attached = page["targetId"].clone();
                 }
                 let check = format!(
-                    r#"location.origin==={} && !document.querySelector('[role=dialog],flow-upload-consent-dialog') && !({}) && !!document.querySelector('flow-projects-page button, flow-projects-grid button, flow-home-page button[role=tab], .settings-trigger-button')"#,
+                    r#"location.origin==={} && !document.querySelector('[role=dialog],flow-upload-consent-dialog') && !({}) && !!document.querySelector('flow-projects-page button, flow-projects-grid button, flow-home-page button[role=tab], .settings-trigger-button, [contenteditable=true], a[href*="/project/"]')"#,
                     json!(origin),
                     super::VISIBLE_CHALLENGE_JS
                 );

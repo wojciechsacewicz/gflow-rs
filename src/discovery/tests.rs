@@ -90,3 +90,45 @@ fn redesigned_home_switches_to_projects_tab() -> Result<()> {
     assert_eq!(ready["ready"], true, "{ready}");
     Ok(())
 }
+
+#[test]
+fn dom_diag_formats_only_compact_structural_lists() {
+    let formatted = browser::format_dom_diag(&json!({
+        "tags": ["flow-home-page", "flow-projects-grid"],
+        "icons": ["add", "grid_view"],
+        "roles": ["tab"]
+    }));
+    assert_eq!(
+        formatted,
+        "tags: [flow-home-page, flow-projects-grid]; icons: [add, grid_view]; roles: [tab]"
+    );
+    assert_eq!(browser::format_dom_diag(&Value::Null), "");
+}
+
+#[test]
+#[ignore = "requires Chrome and an isolated network namespace"]
+fn semantic_ladder_handles_renamed_flow_tags_and_fails_closed_on_ambiguity() -> Result<()> {
+    let id = Uuid::new_v4();
+    let html = r#"<flow-v2-workspace>
+        <button role="tab" aria-selected="false" onclick="this.setAttribute('aria-selected','true');cards.hidden=false"><span class="google-symbols">grid_view</span></button>
+        <flow-v2-cards id="cards" hidden><button><span class="google-symbols">add</span>New project</button></flow-v2-cards>
+    </flow-v2-workspace>"#;
+    let (mut b, origin) = browser::serve_test_page(html.into(), id, browser::Mode::Headless)?;
+    b.eval("history.replaceState(null,'','/'); true")?;
+    let script = include_str!("page.js").replace("https://flow.google.com", &origin);
+    let ready = b.eval(&format!("({script})('home', null)"))?;
+    assert_eq!(ready["ready"], true, "{ready}");
+
+    b.eval("cards.insertAdjacentHTML('beforeend','<button><span class=\"google-symbols\">add</span>PRIVATE_TITLE</button>'); true")?;
+    let ambiguous = b.eval(&format!("({script})('home', null)"))?;
+    assert_eq!(
+        ambiguous["error"], "ambiguous creation control",
+        "{ambiguous}"
+    );
+    assert_eq!(
+        ambiguous["dom"]["tags"],
+        json!(["flow-v2-cards", "flow-v2-workspace"])
+    );
+    assert!(!ambiguous.to_string().contains("PRIVATE_TITLE"));
+    Ok(())
+}

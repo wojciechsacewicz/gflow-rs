@@ -875,10 +875,32 @@ impl Browser {
     }
     fn action_result(v: Value) -> Result<Value> {
         if let Some(error) = v["error"].as_str() {
-            bail!("Flow stopped: {error}")
+            let diag = format_dom_diag(&v["dom"]);
+            if diag.is_empty() {
+                bail!("Flow stopped: {error}")
+            }
+            bail!("Flow stopped: {error} ({diag})")
         }
         Ok(v)
     }
+}
+
+pub(crate) fn format_dom_diag(dom: &Value) -> String {
+    let list = |key: &str| -> Option<String> {
+        let items: Vec<&str> = dom[key]
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|s| !s.is_empty() && s.len() <= 40)
+            .take(12)
+            .collect();
+        (!items.is_empty()).then(|| format!("{key}: [{}]", items.join(", ")))
+    };
+    let parts: Vec<String> = ["tags", "icons", "roles"]
+        .into_iter()
+        .filter_map(list)
+        .collect();
+    parts.join("; ")
 }
 
 pub(crate) fn profile() -> Result<(PathBuf, fs::File)> {

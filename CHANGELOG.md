@@ -1,3 +1,9 @@
+# 0.6.4
+
+- Harden Flow UI automation across all 7 browser scripts (`ready.js`, `discovery/page.js`, `flow.js`, `assets/picker.js`, `clips/editor.js`, `export/menu.js`, plus `login.rs`) with zero-overhead semantic selector ladders (exact Angular tag -> ARIA role / Material icon / URL fallback) while preserving strict fail-closed single-match guards.
+- Fix `.google-symbols` icon matching inconsistency in `clips/editor.js` and generalize media tile (`[data-media-id]`), settings popover, duration slider, aspect trigger, and project title fallbacks so future Flow component renames degrade gracefully.
+- Attach sanitized structural DOM diagnostics (`tags`, `icons`, `roles` only, never prompts or titles) to Flow UI stop errors and incomplete `doctor live --deep` reports so any future Google Flow redesign can be diagnosed immediately.
+
 # 0.6.3
 
 - Support Google Flow's redesigned home page (`<flow-home-page>` and `<flow-projects-grid>`): `login`, `doctor live`, `projects` and `project create` now detect the new home layout and switch to the `grid_view` projects tab before locating the project list or New project button.

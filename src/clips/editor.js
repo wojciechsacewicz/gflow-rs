@@ -7,9 +7,14 @@ async (step, job, parseCredits) => {
   const fail = error => { throw {error} }
   const visible = el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden'
   const all = selector => [...document.querySelectorAll(selector)].filter(visible)
+  const ladder = (...tiers) => { for (const t of tiers) { const a = t(); if (a.length) return a } return [] }
   const one = (items, name) => items.length === 1 ? items[0] : fail(name)
-  const requireOne = selector => one(all(selector), 'clip control missing or ambiguous')
-  const icon = (el, name) => [...el.querySelectorAll('mat-icon')].some(i=>i.textContent.trim()===name)
+  const icon = (el, name) => [...el.querySelectorAll('mat-icon,.google-symbols')].some(i=>i.textContent.trim()===name)
+  const diag = () => ({
+    tags:[...new Set([...document.querySelectorAll('*')].filter(e=>e.tagName.startsWith('FLOW-')&&visible(e)).map(e=>e.tagName.toLowerCase()))].sort().slice(0,20),
+    icons:[...new Set(all('mat-icon,.google-symbols').map(e=>e.textContent.trim()).filter(t=>/^[a-z0-9_]{1,32}$/.test(t)))].sort().slice(0,20),
+    roles:[...new Set(all('[role]').map(e=>(e.getAttribute('role')||'').trim().toLowerCase()).filter(r=>/^[a-z-]{1,24}$/.test(r)))].sort().slice(0,16)
+  })
   const disabled = el => el.disabled || el.getAttribute('aria-disabled') === 'true'
   const sleep = ms => new Promise(resolve=>setTimeout(resolve, ms))
   const verify = () => {
@@ -49,7 +54,9 @@ async (step, job, parseCredits) => {
   }
   const model = () => one(all(box+' button').filter(el=>icon(el,'arrow_drop_down')),'clip model selector')
   const edit = job.action === 'edit'
-  const prompt = () => requireOne(editor).innerText.replace(/[\u200b\ufeff]/g,'').trim()
+  const editors = () => ladder(()=>all(editor), ()=>all(box+' [contenteditable=true]'), ()=>all('[contenteditable=true]'))
+  const sliders = () => ladder(()=>all(slider), ()=>all(pane+' input[type=range]'), ()=>all('.cdk-overlay-pane input[type=range]'))
+  const prompt = () => one(editors(), 'clip control missing or ambiguous').innerText.replace(/[\u200b\ufeff]/g,'').trim()
   const checkPrompt = () => {
     if(prompt()!==job.prompt.trim() || all(box+' .mention-chip').length) fail('clip prompt changed')
     if(edit && !isOmni(model())) fail('clip model changed')
@@ -62,8 +69,8 @@ async (step, job, parseCredits) => {
     return parseCredits(node.textContent).credits
   }
   const durationMatches = () => {
-    const input=requireOne(slider)
-    const shown=input.closest('flow-duration-slider').innerText.match(/\d+/g)
+    const input=one(sliders(), 'clip control missing or ambiguous')
+    const shown=(input.closest('flow-duration-slider')||input.parentElement)?.innerText.match(/\d+/g)
     return Number(input.value)===job.duration && shown?.some(v=>Number(v)===job.duration)
   }
   try {
@@ -80,7 +87,7 @@ async (step, job, parseCredits) => {
         click(await control('flow-scene-timeline button.add-clip-button'))
         click(await control('.cdk-overlay-pane [role=menuitem]',el=>icon(el,'keyboard_double_arrow_right')))
       }
-      const input=await control(editor)
+      const input=await wait(()=>{const a=editors();return a.length&&one(a,'ambiguous clip control')},'clip control unavailable')
       if(!input.isContentEditable || prompt() || all(box+' .mention-chip').length)fail('clip editor contains a draft or is unavailable')
       input.focus()
       if(document.activeElement!==input) fail('cannot focus clip editor')
@@ -90,7 +97,7 @@ async (step, job, parseCredits) => {
     if(step==='price') {
       if(!edit){
         click(await control(trigger))
-        const input=await control(slider)
+        const input=await wait(()=>{const a=sliders();return a.length&&one(a,'ambiguous clip control')},'clip control unavailable')
         if(disabled(input) || input.step!=='1' || !/^\d+$/.test(input.min) || !/^\d+$/.test(input.max) ||
            +input.min>job.duration || +input.max<job.duration)fail('extend duration unavailable')
         if(Number(input.value)!==job.duration){
@@ -111,11 +118,14 @@ async (step, job, parseCredits) => {
     }
     if(step==='target'){
       await wait(()=>!all(pane+',.cdk-overlay-backdrop').length,'clip settings still open')
-      const button=await control(box+' flow-generate-icon-button button')
+      const button=await wait(()=>{
+        const a=ladder(()=>all(box+' flow-generate-icon-button button'),()=>all(box+' button').filter(el=>icon(el,'arrow_forward')))
+        return a.length&&one(a,'ambiguous clip control')
+      },'clip control unavailable')
       checkPrompt()
       if(edit&&quote()!==job.credits)fail('credit_guard: clip quote changed')
       return position(button)
     }
     fail('unknown clip operation')
-  }catch(e){return {error:e.error||'unexpected clip editor state'}}
+  }catch(e){return {error:e.error||'unexpected clip editor state',dom:diag()}}
 }

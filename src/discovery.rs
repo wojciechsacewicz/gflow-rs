@@ -145,7 +145,11 @@ fn page(b: &mut Browser, op: &str, data: &Value) -> Result<Value> {
         data
     ))?;
     if let Some(error) = state["error"].as_str() {
-        bail!("Flow stopped: {error}")
+        let diag = browser::format_dom_diag(&state["dom"]);
+        if diag.is_empty() {
+            bail!("Flow stopped: {error}")
+        }
+        bail!("Flow stopped: {error} ({diag})")
     }
     ensure!(state.is_object(), "missing discovery data");
     Ok(state)

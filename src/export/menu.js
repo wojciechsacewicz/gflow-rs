@@ -3,6 +3,12 @@ async (operation, job, parseCredits) => {
   const fail = error => { throw {error} }
   const visible = el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden'
   const all = (q, root=document) => [...root.querySelectorAll(q)].filter(visible)
+  const ladder = (...tiers) => { for (const t of tiers) { const a = t(); if (a.length) return a } return [] }
+  const diag = () => ({
+    tags:[...new Set([...document.querySelectorAll('*')].filter(e=>e.tagName.startsWith('FLOW-')&&visible(e)).map(e=>e.tagName.toLowerCase()))].sort().slice(0,20),
+    icons:[...new Set(all('mat-icon,.google-symbols').map(e=>e.textContent.trim()).filter(t=>/^[a-z0-9_]{1,32}$/.test(t)))].sort().slice(0,20),
+    roles:[...new Set(all('[role]').map(e=>(e.getAttribute('role')||'').trim().toLowerCase()).filter(r=>/^[a-z-]{1,24}$/.test(r)))].sort().slice(0,16)
+  })
   const one = (items, err) => items.length === 1 ? items[0] : fail(err)
   const disabled = el => el.disabled || el.getAttribute('aria-disabled') === 'true'
   const project = '/project/' + job.project
@@ -30,7 +36,7 @@ async (operation, job, parseCredits) => {
        !el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))) fail('blocked export control')
     el.click()
   }
-  const items = () => all('button[role=menuitem]')
+  const items = () => ladder(()=>all('button[role=menuitem]'),()=>all('[role=menuitem]'))
   const buttons = () => all('button').filter(el =>
     all('mat-icon,.google-symbols', el).some(i=>i.textContent.trim()==='download'))
   const row = el => {
@@ -55,9 +61,11 @@ async (operation, job, parseCredits) => {
     }
     if(operation==='open') {
       if(path()!==project || items().length || buttons().length)fail('unexpected initial export state')
-      const selector=job.mode==='image'?'flow-image-tile img[data-media-id]':'flow-video-tile [data-media-id]'
       const tile=await until(()=>{
-        const tiles=all(selector).filter(el=>el.dataset.mediaId===job.media_id)
+        const tiles=ladder(
+          ()=>all(job.mode==='image'?'flow-image-tile img[data-media-id]':'flow-video-tile [data-media-id]').filter(el=>el.dataset.mediaId===job.media_id),
+          ()=>all(job.mode==='image'?'img[data-media-id]':'[data-media-id]').filter(el=>el.dataset.mediaId===job.media_id)
+        )
         return tiles.length && one(tiles,'ambiguous media tile')
       },'media not visible in this project')
       click(tile)
@@ -82,5 +90,5 @@ async (operation, job, parseCredits) => {
     if(!target.offer.enabled || target.offer.ambiguous || target.offer.credits!==job.credits)fail('credit_guard: export quote changed')
     click(target.el)
     return true
-  } catch(e) { return {error:e.error||'unexpected export state'} }
+  } catch(e) { return {error:e.error||'unexpected export state',dom:diag()} }
 }
