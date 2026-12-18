@@ -1,3 +1,14 @@
+# 0.6.5
+
+- Adapt Flow automation to Google Flow's updated layout:
+  - Dismiss `.glue-cookie-notification-bar` before every interactive operation (preferring reject when offered), instead of only in `focus`.
+  - Detect and skip Flow walkthrough overlays (`flow-home-walkthrough-card`, `flow-agent-centric-walkthrough`, `.walkthrough-dialog`) across home and project operations while continuing to fail closed on legal/privacy consent (`app-onboarding-dialog`), upload consent (`flow-upload-consent-dialog`), and unknown dialogs.
+  - Detect Flow Agent mode (`flow-agent-mode-switch`, `flow-agent-mode-toggle-chip`, `flow-creative-agent-prompt-box`) and switch back to the normal direct-generation composer before reading settings or submitting.
+  - Wait for `<flow-loading-page>` to clear during page readiness and interactive steps, wait for stable button/menu geometry before clicking animated triggers (`settings`, `upload`, model and aspect menus), and close settings via `.cdk-overlay-backdrop` when Flow's `settings-menu-backdrop` covers the trigger button.
+  - Update `export/menu.js` for `/project/{project}/edit/{uuid}` detail routes, sibling tile hit targets, and repeated resolution labels such as `2K Original size (2K)`.
+  - Check control reachability in `doctor live --deep` and add sanitized `block` diagnostics (reason, element tags, and allowlisted structural classes only).
+- Verified with `./scripts/check --worktree`, all 18 isolated loopback Chrome tests, and live signed-in runs covering `doctor live`, `doctor live --deep`, `projects`, `credits`, `library`, `models`/`options` (image and video), `check image`, live walkthrough skip, live Flow Agent exit, `upload`, 0-credit `image` (prompt-only and `ref_ids`), `status`, `recover`, `download`, `upscale options`, and live MCP stdio tools. Paid or mutating flows (`video`, `clip edit`/`extend`, `upscale run`, `project create`) remain verified offline/in fixtures only.
+
 # 0.6.4
 
 - Harden Flow UI automation across all 7 browser scripts (`ready.js`, `discovery/page.js`, `flow.js`, `assets/picker.js`, `clips/editor.js`, `export/menu.js`, plus `login.rs`) with zero-overhead semantic selector ladders (exact Angular tag -> ARIA role / Material icon / URL fallback) while preserving strict fail-closed single-match guards.
