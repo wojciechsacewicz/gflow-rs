@@ -306,9 +306,9 @@ async (op,j,parseCredits) => {
    if(op==='upload'){
      await dismissOverlays(true)
      const items=()=>all('.cdk-overlay-pane [role=menuitem],[role=menuitem]').filter(e=>icon(e,'upload'))
-     if(!j._resumed)click(one(uploadMenus(),'upload toolbar'))
+     if(!j?._resumed)throw {click:await stableBox(one(uploadMenus(),'upload toolbar'))}
      await wait(()=>items().length,'upload item')
-     click(one(items(),'upload item'),true)
+     throw {click:await stableBox(one(items(),'upload item')),done:true}
    }
    if(op==='submit'||op==='confirm'){
      if(op==='submit'){
@@ -360,7 +360,7 @@ async (op,j,parseCredits) => {
    if(!match(picker())){
      if(!menuItems().length)click(picker())
      await wait(()=>menuItems().length,'model menu')
-     click(one(menuItems().filter(match),'model missing or ambiguous'))
+     throw {click:await stableBox(one(menuItems().filter(match),'model missing or ambiguous'))}
    }
    await wait(()=>!menuItems().length&&match(picker()),'model selection')
    if(op==='inspect')return {model:label(picker())}
@@ -381,7 +381,7 @@ async (op,j,parseCredits) => {
        const aspectItems=()=>all('[role=menuitemradio]')
        if(!aspectItems().length)click(dropdown())
        await wait(()=>aspectItems().length,'aspect menu')
-       click(one(aspectItems().filter(ratio),'aspect unavailable'))
+       throw {click:await stableBox(one(aspectItems().filter(ratio),'aspect unavailable'))}
      }
      await wait(()=>ratio(dropdown()),'aspect readback')
      verify.push(()=>ratio(dropdown()))

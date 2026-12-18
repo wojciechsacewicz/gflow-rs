@@ -84,9 +84,9 @@ fn upload_menu_opens_the_file_chooser_and_respects_consent() -> Result<()> {
         <flow-image-tile><img data-media-id="wanted" width="12" height="12"><flow-tile-hover-footer><span class="footer-title">unique.png</span></flow-tile-hover-footer></flow-image-tile>
         <button><mat-icon>add</mat-icon>Create collection</button>
         <button><mat-icon>add</mat-icon>Create tool</button>
-        <button class="mat-mdc-menu-trigger" onclick="menu.hidden=false"><mat-icon>add</mat-icon></button>
+        <button class="mat-mdc-menu-trigger" onclick="menu.hidden=false;let s=0.5;const step=()=>{s=Math.min(1,s+0.1);up.style.transform='scale('+s+')';if(s<1)setTimeout(step,25);else window.menuSettled=true};step()"><mat-icon>add</mat-icon></button>
         <div id="menu" class="cdk-overlay-pane" hidden>
-          <button role="menuitem" onclick="file.click()"><mat-icon>upload</mat-icon></button>
+          <button id="up" role="menuitem" onclick="if(window.menuSettled)file.click()"><mat-icon>upload</mat-icon></button>
         </div>
         <input type="file" id="file" hidden>
         <flow-upload-consent-dialog id="consent">Confirm</flow-upload-consent-dialog>
