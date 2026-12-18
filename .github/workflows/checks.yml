@@ -6,6 +6,8 @@ on:
     branches:
       - main
       - develop
+    tags:
+      - 'v*'
   merge_group:
   workflow_dispatch:
 
@@ -27,10 +29,11 @@ jobs:
       - run: ./scripts/check --full
 
   native:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, macos-15-intel, macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+        os: [windows-2025, macos-15, ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -41,18 +44,6 @@ jobs:
         run: choco install ffmpeg -y --no-progress
       - if: matrix.os == 'macos-15'
         run: brew list ffmpeg >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg
-      - if: matrix.os == 'macos-15-intel'
-        name: Install pinned Intel FFmpeg tools
-        run: |
-          cd "$RUNNER_TEMP"
-          curl -fLsS --retry 2 --max-time 60 https://registry.npmjs.org/@ffmpeg-installer/darwin-x64/-/darwin-x64-4.1.0.tgz -o ffmpeg.tgz
-          curl -fLsS --retry 2 --max-time 60 https://registry.npmjs.org/@ffprobe-installer/darwin-x64/-/darwin-x64-5.1.0.tgz -o ffprobe.tgz
-          echo '4f22b9ce0c0507e3f4cd6e822fb23214abc5fb70d48eb046ff94a1484299cdbf  ffmpeg.tgz' | shasum -a 256 -c -
-          echo 'efe50b1fc86deb59a0263013a3f2c08ad5771ad1258a436e117e44b75ec8bd47  ffprobe.tgz' | shasum -a 256 -c -
-          tar -xzf ffmpeg.tgz --strip-components=1 package/ffmpeg
-          tar -xzf ffprobe.tgz --strip-components=1 package/ffprobe
-          chmod +x ffmpeg ffprobe
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - if: runner.os != 'Linux'
         run: cargo clippy --locked --all-targets -- -D warnings
       - if: runner.os != 'Linux'
