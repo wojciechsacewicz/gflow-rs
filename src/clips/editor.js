@@ -17,17 +17,61 @@ async (step, job, parseCredits) => {
   })
   const disabled = el => el.disabled || el.getAttribute('aria-disabled') === 'true'
   const sleep = ms => new Promise(resolve=>setTimeout(resolve, ms))
+  const label = e => {
+    const node=e.cloneNode(true)
+    node.querySelectorAll('mat-icon,.google-symbols').forEach(i=>i.remove())
+    return node.textContent.replace(/\s+/g,' ').trim()
+  }
+  const isWalkthrough = e => e.matches('.walkthrough-dialog,flow-home-walkthrough-card,flow-home-walkthrough,flow-agent-centric-walkthrough,.walkthrough-overlay') ||
+    !!e.closest('flow-home-walkthrough-card,flow-home-walkthrough,flow-agent-centric-walkthrough,.walkthrough-overlay')
+  const dismissOverlays = () => {
+    const wt = ladder(
+      ()=>all('flow-home-walkthrough-card,flow-agent-centric-walkthrough'),
+      ()=>all('.walkthrough-dialog'),
+      ()=>all('.walkthrough-overlay')
+    )[0]
+    if(wt){
+      const btns=ladder(
+        ()=>[...wt.querySelectorAll('.walkthrough-actions button.walkthrough-action-button')].filter(visible),
+        ()=>[...wt.querySelectorAll('button.walkthrough-action-button')].filter(visible),
+        ()=>[...wt.querySelectorAll('button')].filter(visible)
+      ).filter(b=>!disabled(b))
+      const btn=btns.find(b=>/^(?:skip|dismiss|close|pomiń|zamknij)$/i.test(label(b)))||btns[btns.length-1]
+      if(!btn)fail('walkthrough cannot be dismissed')
+      btn.click()
+      return true
+    }
+    const bar = all('.glue-cookie-notification-bar')[0]
+    if(bar){
+      const reject=[...bar.querySelectorAll('button.glue-cookie-notification-bar__reject')].filter(visible).find(b=>!disabled(b))
+      const accept=![...bar.querySelectorAll('button.glue-cookie-notification-bar__reject')].filter(visible).length &&
+        [...bar.querySelectorAll('button.glue-cookie-notification-bar__accept')].filter(visible).find(b=>!disabled(b))
+      const btn=reject||accept
+      if(btn){
+        btn.click()
+        return true
+      }
+    }
+    return false
+  }
   const verify = () => {
     if (location.origin !== 'https://flow.google.com' ||
         location.pathname.replace(/\/$/,'') !== '/project/'+job.project+'/edit/'+job.media_id) fail('wrong clip editor')
     if ([...document.querySelectorAll('iframe[src*="recaptcha/api2/bframe"]')].some(e=>{const r=e.getBoundingClientRect();if(r.width<=10||r.height<=10)return false;for(let p=e;p;p=p.parentElement){const s=getComputedStyle(p);if(s.visibility==='hidden'||s.display==='none'||s.opacity==='0')return false}return true})) fail('security challenge')
-    if (all('[role=dialog],.prompt-warning-button,flow-upload-consent-dialog').length) fail('owner review required')
+    if (all('flow-upload-consent-dialog,app-onboarding-dialog,.prompt-warning-button').length ||
+        all('[role=dialog]').some(e=>!isWalkthrough(e))) fail('owner review required')
   }
   const wait = async (test, reason) => {
+    let clears = 0
     for(let i=0;i<200;i++){
       verify()
-      const result = test()
-      if(result) return result
+      if(dismissOverlays()){
+        clears++
+        if(clears>10)fail('walkthrough cannot be dismissed')
+      }else{
+        const result = test()
+        if(result) return result
+      }
       await sleep(50)
     }
     fail(reason)

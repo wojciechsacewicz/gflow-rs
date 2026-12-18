@@ -4,23 +4,65 @@ async (op,j)=>{
   const ladder=(...tiers)=>{for(const t of tiers){const a=t();if(a.length)return a}return []}
   const one=(a,error)=>a.length===1?a[0]:fail(error)
   const picker='flow-add-menu-popover-content'
+  const enabled=e=>e.isConnected&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'
+  const label=e=>{
+    const node=e.cloneNode(true)
+    node.querySelectorAll('mat-icon,.google-symbols').forEach(i=>i.remove())
+    return node.textContent.replace(/\s+/g,' ').trim()
+  }
+  const isWalkthrough=e=>e.matches('.walkthrough-dialog,flow-home-walkthrough-card,flow-home-walkthrough,flow-agent-centric-walkthrough,.walkthrough-overlay')||
+    !!e.closest('flow-home-walkthrough-card,flow-home-walkthrough,flow-agent-centric-walkthrough,.walkthrough-overlay')
   const guard=()=>{
     if(location.origin!=='https://flow.google.com'||location.pathname!=='/project/'+j.project)fail('project changed')
     if([...document.querySelectorAll('iframe[src*="recaptcha/api2/bframe"]')].some(e=>{const r=e.getBoundingClientRect();if(r.width<=10||r.height<=10)return false;for(let p=e;p;p=p.parentElement){const s=getComputedStyle(p);if(s.visibility==='hidden'||s.display==='none'||s.opacity==='0')return false}return true}))fail('security challenge')
-    if(all('flow-upload-consent-dialog,.prompt-warning-button').length||
-      all('[role=dialog]').some(e=>!e.matches(picker)&&!e.querySelector(picker)))fail('owner confirmation required')
+    if(all('flow-upload-consent-dialog,app-onboarding-dialog,.prompt-warning-button').length||
+      all('[role=dialog]').some(e=>!e.matches(picker)&&!e.querySelector(picker)&&!isWalkthrough(e)))fail('owner confirmation required')
+  }
+  const dismissOverlays=()=>{
+    const wt=ladder(
+      ()=>all('flow-home-walkthrough-card,flow-agent-centric-walkthrough'),
+      ()=>all('.walkthrough-dialog'),
+      ()=>all('.walkthrough-overlay')
+    )[0]
+    if(wt){
+      const btns=ladder(
+        ()=>all('.walkthrough-actions button.walkthrough-action-button',wt),
+        ()=>all('button.walkthrough-action-button',wt),
+        ()=>all('button',wt)
+      ).filter(enabled)
+      const btn=btns.find(b=>/^(?:skip|dismiss|close|pomiń|zamknij)$/i.test(label(b)))||btns[btns.length-1]
+      if(!btn)fail('walkthrough cannot be dismissed')
+      btn.click()
+      return true
+    }
+    const bar=all('.glue-cookie-notification-bar')[0]
+    if(bar){
+      const reject=all('button.glue-cookie-notification-bar__reject',bar).find(enabled)
+      const accept=!all('button.glue-cookie-notification-bar__reject',bar).length&&all('button.glue-cookie-notification-bar__accept',bar).find(enabled)
+      const btn=reject||accept
+      if(btn){
+        btn.click()
+        return true
+      }
+    }
+    return false
   }
   const wait=async(test,error,ms=8000)=>{
     const deadline=performance.now()+ms
+    let clears=0
     do{
       guard()
-      const v=test()
-      if(v)return v
+      if(dismissOverlays()){
+        clears++
+        if(clears>10)fail('walkthrough cannot be dismissed')
+      }else{
+        const v=test()
+        if(v)return v
+      }
       await new Promise(resolve=>setTimeout(resolve,40))
     }while(performance.now()<deadline)
     fail(error)
   }
-  const enabled=e=>e.isConnected&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'
   const click=e=>{guard();if(!enabled(e))fail('attachment control unavailable');e.click()}
   const thumb=img=>img?.getAttribute('src')?.match(/\/asb\/([A-Za-z0-9_-]+)/)?.[1]||''
   const snapshot=()=>[

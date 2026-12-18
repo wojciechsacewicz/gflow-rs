@@ -11,6 +11,43 @@ async (op,j) => {
     node.querySelectorAll('mat-icon,.google-symbols').forEach(i=>i.remove())
     return node.textContent.replace(/\s+/g,' ').trim()
   }
+  const normalize=s=>s.replace(/^[^\p{L}\p{N}]+/u,'').trim()
+  const isWalkthrough=e=>e.matches('.walkthrough-dialog,flow-home-walkthrough-card,flow-home-walkthrough,flow-agent-centric-walkthrough,.walkthrough-overlay')||
+    !!e.closest('flow-home-walkthrough-card,flow-home-walkthrough,flow-agent-centric-walkthrough,.walkthrough-overlay')
+  const blockingDialogs=()=>[
+    ...all('flow-upload-consent-dialog,app-onboarding-dialog,.prompt-warning-button'),
+    ...all('[role=dialog]').filter(e=>!isWalkthrough(e))
+  ]
+  const walkthroughRoot=()=>ladder(
+    ()=>all('flow-home-walkthrough-card,flow-agent-centric-walkthrough'),
+    ()=>all('.walkthrough-dialog'),
+    ()=>all('.walkthrough-overlay')
+  )[0]
+  const dismissOverlays=()=>{
+    const wt=walkthroughRoot()
+    if(wt){
+      const btns=ladder(
+        ()=>all('.walkthrough-actions button.walkthrough-action-button',wt),
+        ()=>all('button.walkthrough-action-button',wt),
+        ()=>all('button',wt)
+      ).filter(enabled)
+      const btn=btns.find(b=>/^(?:skip|dismiss|close|pomiń|zamknij)$/i.test(label(b)))||btns[btns.length-1]
+      if(!btn)fail('walkthrough cannot be dismissed')
+      btn.click()
+      return true
+    }
+    const bar=all('.glue-cookie-notification-bar')[0]
+    if(bar){
+      const reject=all('button.glue-cookie-notification-bar__reject',bar).find(enabled)
+      const accept=!all('button.glue-cookie-notification-bar__reject',bar).length&&all('button.glue-cookie-notification-bar__accept',bar).find(enabled)
+      const btn=reject||accept
+      if(btn){
+        btn.click()
+        return true
+      }
+    }
+    return false
+  }
   const diag=()=>({
     tags:[...new Set([...document.querySelectorAll('*')].filter(e=>e.tagName.startsWith('FLOW-')&&visible(e)).map(e=>e.tagName.toLowerCase()))].sort().slice(0,20),
     icons:[...new Set(all('mat-icon,.google-symbols').map(e=>e.textContent.trim()).filter(t=>/^[a-z0-9_]{1,32}$/.test(t)))].sort().slice(0,20),
@@ -20,13 +57,22 @@ async (op,j) => {
   const guard=()=>{
     if(location.origin!=='https://flow.google.com')fail('unexpected origin')
     if([...document.querySelectorAll('iframe[src*="recaptcha/api2/bframe"]')].some(e=>{const r=e.getBoundingClientRect();if(r.width<=10||r.height<=10)return false;for(let p=e;p;p=p.parentElement){const s=getComputedStyle(p);if(s.visibility==='hidden'||s.display==='none'||s.opacity==='0')return false}return true}))fail('security challenge')
-    if(all('flow-upload-consent-dialog,[role=dialog],.prompt-warning-button').length)fail('confirmation required')
+    if(blockingDialogs().length)fail('confirmation required')
   }
+  const loading=()=>all('flow-loading-page').some(e=>{
+    const s=getComputedStyle(e)
+    return s.pointerEvents!=='none'&&Number(s.opacity)>0
+  })
   const wait=async(test,error)=>{
+    let clears=0
     for(let i=0;i<200;i++){
       guard()
       if(location.pathname!==route){
         if(op!=='select_title'||location.pathname!=='/')fail('unexpected page')
+      }else if(loading()){
+      }else if(dismissOverlays()){
+        clears++
+        if(clears>10)fail('walkthrough cannot be dismissed')
       }else if(test())return
       await new Promise(resolve=>setTimeout(resolve,40))
     }
@@ -40,7 +86,7 @@ async (op,j) => {
     if(op==='home'||op==='create'){
       const buttons=()=>ladder(
         ()=>all('flow-projects-grid button,flow-projects-page button').filter(e=>icons(e).includes('add')),
-        ()=>all('button').filter(e=>!e.closest('header,nav,[role=banner],flow-prompt-box')&&icons(e).includes('add'))
+        ()=>all('button').filter(e=>!e.closest('header,nav,[role=banner],flow-prompt-box,flow-base-prompt-box,flow-creative-agent-prompt-box')&&icons(e).includes('add'))
       )
       const tabs=()=>ladder(
         ()=>all('flow-home-page button[role=tab]').filter(e=>icons(e).includes('grid_view')),
@@ -93,9 +139,13 @@ async (op,j) => {
       ()=>all('flow-credit-cost-label',root)
     )
     const sameModel=()=>{
-      const aspects=new Set(aspectTriggers(panel()))
-      const buttons=all('button:not(.aspect-ratio-menu-trigger)',panel()).filter(e=>!aspects.has(e)&&icons(e).includes('arrow_drop_down'))
-      return buttons.length===1&&label(buttons[0])===j.model
+      const p=panel()
+      const aspects=new Set(aspectTriggers(p))
+      const buttons=ladder(
+        ()=>all('button[aria-label="Select model family"]',p),
+        ()=>all('button:not(.aspect-ratio-menu-trigger)',p).filter(e=>!aspects.has(e)&&icons(e).includes('arrow_drop_down'))
+      )
+      return buttons.length===1&&normalize(label(buttons[0]))===normalize(j.model)
     }
     await wait(()=>sameModel()&&creditLabels(panel()).length,'model settings unavailable')
     const groups=all('[role=radiogroup]',panel()).map(g=>all('[role=radio]',g))

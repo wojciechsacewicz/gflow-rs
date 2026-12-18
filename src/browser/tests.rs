@@ -443,3 +443,102 @@ fn trusted_clicks_and_hidden_bframe() -> Result<()> {
     assert!(err.to_string().contains("security challenge"), "{err}");
     Ok(())
 }
+
+#[test]
+#[ignore = "real Chrome on loopback only"]
+fn agent_mode_cookie_bar_and_walkthrough_clear_before_settings() -> Result<()> {
+    let id = Uuid::new_v4();
+    let html = r#"<meta charset="utf-8">
+        <style>
+          .walkthrough-overlay{position:fixed;inset:0;z-index:20}
+          .walkthrough-click-shield{position:fixed;inset:0;z-index:20;background:rgba(0,0,0,.3)}
+          .walkthrough-dialog{position:fixed;top:40px;left:40px;z-index:21;background:#fff;padding:12px}
+          .glue-cookie-notification-bar{position:fixed;left:0;right:0;bottom:0;height:80px;z-index:10;background:#eee}
+          flow-prompt-box{position:fixed;left:40px;bottom:12px;z-index:5;display:flex;gap:8px}
+        </style>
+        <div class="walkthrough-overlay" id="wt">
+          <div class="walkthrough-click-shield" aria-hidden="true"></div>
+          <flow-agent-centric-walkthrough>
+            <div role="dialog" aria-modal="true" class="walkthrough-dialog">
+              <div class="walkthrough-actions">
+                <button class="walkthrough-action-button" onclick="window.wtNext=true">Next</button>
+                <button class="walkthrough-action-button" onclick="window.wtSkip=true;wt.remove()">Skip</button>
+              </div>
+            </div>
+          </flow-agent-centric-walkthrough>
+        </div>
+        <div class="glue-cookie-notification-bar" id="cookieBar">
+          <button class="glue-cookie-notification-bar__reject" onclick="window.cookieReject=true;cookieBar.remove()">Reject</button>
+          <button class="glue-cookie-notification-bar__accept" onclick="window.cookieAccept=true;cookieBar.remove()">Accept</button>
+        </div>
+        <button class="mat-mdc-menu-trigger"><mat-icon>add</mat-icon></button>
+        <flow-prompt-box id="composer">
+          <flow-creative-agent-prompt-box id="agentBox">
+            <div contenteditable="true" style="width:160px;height:28px"></div>
+            <flow-agent-mode-switch>
+              <button type="button" class="switch checked" aria-pressed="true" aria-label="Flow Agent"
+                onclick="toggleAgent()"><mat-icon>spark</mat-icon></button>
+            </flow-agent-mode-switch>
+          </flow-creative-agent-prompt-box>
+          <div id="directBox" hidden>
+            <button class="add-menu-trigger"><mat-icon>add</mat-icon></button>
+            <div contenteditable="true" style="width:160px;height:28px"></div>
+            <button class="settings-trigger-button" aria-label="Settings trigger" onclick="panel.hidden=!panel.hidden">Image</button>
+            <flow-agent-mode-switch>
+              <button type="button" class="switch" aria-pressed="false" aria-label="Flow Agent"
+                onclick="toggleAgent()"><mat-icon>spark_off</mat-icon></button>
+            </flow-agent-mode-switch>
+            <flow-generate-icon-button><button disabled><mat-icon>arrow_forward</mat-icon></button></flow-generate-icon-button>
+          </div>
+        </flow-prompt-box>
+        <div id="panel" class="cdk-overlay-pane" hidden>
+          <div role="radiogroup">
+            <button role="radio" aria-checked="true"><mat-icon>image</mat-icon></button>
+            <button role="radio" aria-checked="false"><mat-icon>videocam</mat-icon></button>
+          </div>
+          <button aria-label="Select model family" onclick="menu.hidden=false">🍌 Nano Banana 3<mat-icon>arrow_drop_down</mat-icon></button>
+          <flow-credit-cost-label class="settings-credit-cost">Generating will use 0 credits</flow-credit-cost-label>
+        </div>
+        <div id="menu" class="cdk-overlay-pane" hidden>
+          <button role="menuitem">🍌 Nano Banana 3</button>
+        </div>
+        <script>
+          window.toggleAgent = () => { agentBox.hidden = true; directBox.hidden = false; };
+        </script>
+    "#;
+    let (mut b, _) = serve_test_page(html.into(), id, Mode::Headless)?;
+    let models = b.action(
+        "models",
+        &json!({"project":id,"mode":"image","model":"Nano Banana 3"}),
+    )?;
+    assert_eq!(models["models"], json!(["🍌 Nano Banana 3"]));
+    assert_eq!(b.eval("Boolean(window.wtSkip)")?, true);
+    assert_eq!(b.eval("Boolean(window.wtNext)")?, false);
+    assert_eq!(b.eval("Boolean(window.cookieReject)")?, true);
+    assert_eq!(b.eval("Boolean(window.cookieAccept)")?, false);
+    b.eval("menu.hidden=true;document.body.insertAdjacentHTML('beforeend','<div id=\"bd\" class=\"cdk-overlay-backdrop settings-menu-backdrop\" style=\"position:fixed;inset:0;z-index:15\" onclick=\"panel.hidden=true;bd.remove()\"></div>');true")?;
+    b.action("closed", &json!({"project":id}))?;
+    assert_eq!(b.eval("panel.hidden")?, true);
+
+    b.eval("document.body.insertAdjacentHTML('beforeend','<flow-loading-page id=\"splash\" style=\"position:fixed;inset:0;z-index:25\"></flow-loading-page>');setTimeout(()=>splash.remove(),120);true")?;
+    let ok = b.action("doctor", &json!({"project":id}))?;
+    assert_eq!(ok["ready"], true, "{ok}");
+
+    b.eval(
+        "document.body.insertAdjacentHTML('beforeend','<div id=\"cover\" class=\"cdk-overlay-backdrop\" style=\"position:fixed;inset:0;z-index:30\"></div>');true",
+    )?;
+    let occluded = b.action("doctor", &json!({"project":id}))?;
+    assert_eq!(occluded["ready"], false, "{occluded}");
+    assert_eq!(occluded["controls"]["settings"], false, "{occluded}");
+    assert_eq!(occluded["dom"]["block"][0], "occluded", "{occluded}");
+
+    b.eval(
+        "cover.remove();document.body.insertAdjacentHTML('beforeend','<app-onboarding-dialog role=\"dialog\">Terms</app-onboarding-dialog>');true",
+    )?;
+    let err = b
+        .action("doctor", &json!({"project":id}))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("confirmation required"), "{err}");
+    Ok(())
+}

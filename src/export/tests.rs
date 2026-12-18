@@ -262,3 +262,55 @@ fn export_menu_requires_the_exact_enabled_offer_and_same_price() -> Result<()> {
     assert_eq!(b.eval("window.clicked")?, "paid");
     Ok(())
 }
+
+#[test]
+#[ignore = "real Chromium controls on a loopback-only test page"]
+fn export_menu_handles_repeated_resolution_and_edit_uuid_route() -> Result<()> {
+    let target = target("image", "2K", 0)?;
+    let mut spec = target.report();
+    let edit_id = Uuid::new_v4();
+    let page = format!(
+        r#"<!doctype html>
+        <button class="settings-trigger-button">Settings</button>
+        <flow-image-tile>
+          <img data-media-id="{}" width="24" height="24"
+            onclick="history.pushState(null,'','/project/{}/edit/{edit_id}');document.querySelector('#show').hidden=false">
+        </flow-image-tile>
+        <button hidden id="show" onclick="document.querySelector('#sizes').hidden=false">
+          <mat-icon>download</mat-icon>
+        </button>
+        <div id="sizes" hidden onclick="window.clicked=event.target.id">
+          <button role="menuitem" id="orig">2K Original size (2K)</button>
+          <button role="menuitem" id="up4" disabled>4K Upscaled</button>
+        </div>"#,
+        target.media_id, target.project
+    );
+    let (mut b, origin) = browser::serve_test_page(page, target.project, browser::Mode::Headless)?;
+    let script = include_str!("menu.js").replace("https://flow.google.com", &origin);
+    let js = |step: &str, spec: &Value| {
+        format!(
+            "({script})({}, {spec}, {})",
+            json!(step),
+            include_str!("../credits.js")
+        )
+    };
+    let options = b.eval(&js("open", &spec))?;
+    assert_eq!(
+        options["detail_path"],
+        format!("/project/{}/edit/{edit_id}", target.project),
+        "{options}"
+    );
+    assert_eq!(options["offers"][0]["resolution"], "2K");
+    assert_eq!(options["offers"][0]["ambiguous"], false);
+    assert_eq!(options["offers"][0]["credits"], Value::Null);
+    spec["detail_path"] = options["detail_path"].clone();
+    spec["credits"] = Value::Null;
+    assert_eq!(b.eval(&js("submit", &spec))?, true);
+    assert_eq!(b.eval("window.clicked")?, "orig");
+    b.eval("document.querySelector('#orig').textContent='2K 4K'")?;
+    assert_eq!(
+        b.eval(&js("submit", &spec))?["error"],
+        "ambiguous resolution"
+    );
+    Ok(())
+}

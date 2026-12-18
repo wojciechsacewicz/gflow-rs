@@ -840,12 +840,29 @@ impl Browser {
     }
 
     pub fn action(&mut self, op: &str, data: &Value) -> Result<Value> {
-        let mut payload = data.clone();
-        for step in 0..32 {
-            if step > 0
-                && let Some(map) = payload.as_object_mut()
-            {
-                map.insert("_resumed".into(), json!(true));
+        let mut payload = if data.is_null() {
+            json!({})
+        } else {
+            data.clone()
+        };
+        let mut resumed = false;
+        let mut prep_steps = 0u8;
+        let mut prep_kind: Option<String> = None;
+        for _ in 0..32 {
+            if let Some(map) = payload.as_object_mut() {
+                if resumed {
+                    map.insert("_resumed".into(), json!(true));
+                } else {
+                    map.remove("_resumed");
+                }
+                if prep_steps > 0 {
+                    map.insert("_prep".into(), json!(prep_steps));
+                }
+                if let Some(kind) = &prep_kind {
+                    map.insert("_prep_kind".into(), json!(kind));
+                } else {
+                    map.remove("_prep_kind");
+                }
             }
             let v = self.evaluate(
                 &format!("({})({},{})", self.action_source(), json!(op), payload),
@@ -856,7 +873,19 @@ impl Browser {
                 if v["done"] == true {
                     return Ok(json!(true));
                 }
-                self.jitter(45, 110);
+                if let Some(kind) = v["prep"].as_str() {
+                    prep_steps += 1;
+                    ensure!(
+                        prep_steps <= 8,
+                        "Flow stopped: overlay or mode did not clear"
+                    );
+                    prep_kind = Some(kind.to_owned());
+                    self.jitter(90, 170);
+                } else {
+                    prep_kind = None;
+                    resumed = true;
+                    self.jitter(45, 110);
+                }
                 continue;
             }
             if v["slider"].is_object() {
@@ -867,6 +896,8 @@ impl Browser {
                 self.jitter(30, 70);
                 self.set_slider(steps)?;
                 self.jitter(60, 130);
+                prep_kind = None;
+                resumed = true;
                 continue;
             }
             return Self::action_result(v);
@@ -896,7 +927,7 @@ pub(crate) fn format_dom_diag(dom: &Value) -> String {
             .collect();
         (!items.is_empty()).then(|| format!("{key}: [{}]", items.join(", ")))
     };
-    let parts: Vec<String> = ["tags", "icons", "roles"]
+    let parts: Vec<String> = ["tags", "icons", "roles", "block"]
         .into_iter()
         .filter_map(list)
         .collect();

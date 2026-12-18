@@ -1,6 +1,9 @@
 async (op,j,parseCredits) => {
  const sleep = ms => new Promise(resolve => setTimeout(resolve,ms))
- const fail = error => {throw {error}}
+ let blockDiag = null
+ const tagName = e => e?.tagName ? e.tagName.toLowerCase() : 'none'
+ const safeCls = e => [...(e?.classList||[])].filter(c=>/^(?:glue|walkthrough|settings|flow|cdk|mat|mdc|agent|prompt|banner|dialog|overlay|cookie)[a-z0-9_-]{0,30}$/i.test(c)).slice(0,2)
+ const fail = (error,extra) => { if(extra)blockDiag=extra; throw {error} }
  const visible = e => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden'
  const all = (s,p=document) => [...p.querySelectorAll(s)].filter(visible)
  const ladder = (...tiers) => { for (const t of tiers) { const a = t(); if (a.length) return a } return [] }
@@ -17,16 +20,47 @@ async (op,j,parseCredits) => {
    node.querySelectorAll('mat-icon,.google-symbols').forEach(i=>i.remove())
    return node.textContent.replace(/\s+/g,' ').trim()
  }
+ const isWalkthrough = e => e.matches('.walkthrough-dialog,flow-home-walkthrough-card,flow-home-walkthrough,flow-agent-centric-walkthrough,.walkthrough-overlay') ||
+   !!e.closest('flow-home-walkthrough-card,flow-home-walkthrough,flow-agent-centric-walkthrough,.walkthrough-overlay')
+ const blockingDialogs = () => [
+   ...all('flow-upload-consent-dialog,app-onboarding-dialog,.prompt-warning-button'),
+   ...all('[role=dialog]').filter(e=>!isWalkthrough(e))
+ ]
+ const walkthroughRoot = () => ladder(
+   ()=>all('flow-home-walkthrough-card,flow-agent-centric-walkthrough'),
+   ()=>all('.walkthrough-dialog'),
+   ()=>all('.walkthrough-overlay')
+ )[0]
+ const walkthroughDismiss = root => {
+   const btns=ladder(
+     ()=>all('.walkthrough-actions button.walkthrough-action-button',root),
+     ()=>all('button.walkthrough-action-button',root),
+     ()=>all('button',root)
+   )
+   return btns.find(b=>/^(?:skip|dismiss|close|pomiń|zamknij)$/i.test(label(b)))||btns[btns.length-1]||null
+ }
+ const cookieBar = () => all('.glue-cookie-notification-bar')[0]
+ const cookieDismiss = bar => {
+   const reject=all('button.glue-cookie-notification-bar__reject',bar)[0]
+   if(reject)return reject
+   const accept=all('button.glue-cookie-notification-bar__accept',bar)[0]
+   return accept&&!all('button.glue-cookie-notification-bar__reject',bar).length?accept:null
+ }
  const diag = () => ({
    tags:[...new Set([...document.querySelectorAll('*')].filter(e=>e.tagName.startsWith('FLOW-')&&visible(e)).map(e=>e.tagName.toLowerCase()))].sort().slice(0,20),
    icons:[...new Set(all('mat-icon,.google-symbols').map(e=>e.textContent.trim()).filter(t=>/^[a-z0-9_]{1,32}$/.test(t)))].sort().slice(0,20),
-   roles:[...new Set(all('[role]').map(e=>(e.getAttribute('role')||'').trim().toLowerCase()).filter(r=>/^[a-z-]{1,24}$/.test(r)))].sort().slice(0,16)
+   roles:[...new Set(all('[role]').map(e=>(e.getAttribute('role')||'').trim().toLowerCase()).filter(r=>/^[a-z-]{1,24}$/.test(r)))].sort().slice(0,16),
+   ...(blockDiag?{block:blockDiag}:{})
  })
- const wait = async (test,what,tries=100) => {
+ const guard = (isProject=true) => {
+   if(location.origin!=='https://flow.google.com')fail('project changed')
+   if(isProject&&location.pathname!=='/project/'+j?.project)fail('project changed')
+   if(challenge())fail('security challenge')
+   if(blockingDialogs().length)fail('confirmation required')
+ }
+ const wait = async (test,what,tries=100,isProject=true) => {
    for(let i=0;i<tries;i++){
-     if(location.origin!=='https://flow.google.com'||location.pathname!=='/project/'+j.project)fail('project changed')
-     if(challenge())fail('security challenge')
-     if(all('flow-upload-consent-dialog,[role=dialog],.prompt-warning-button').length)fail('confirmation required')
+     guard(isProject)
      const value=test()
      if(value)return value
      await sleep(40)
@@ -34,16 +68,36 @@ async (op,j,parseCredits) => {
    fail(what)
  }
  const box = e => {
-   if(e.disabled||e.getAttribute('aria-disabled')==='true'||!visible(e))fail('control unavailable')
+   if(e.disabled||e.getAttribute('aria-disabled')==='true'||!visible(e))fail('control unavailable',['disabled',tagName(e),...safeCls(e)])
    e.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'})
    const r=e.getBoundingClientRect()
-   if(r.width<=0||r.height<=0)fail('control unavailable')
+   if(r.width<=0||r.height<=0)fail('control unavailable',['empty_rect',tagName(e)])
    const x=r.x+r.width/2,y=r.y+r.height/2
    const hit=document.elementFromPoint(x,y)
-   if(hit&&!e.contains(hit)&&!hit.contains(e))fail('control unavailable')
+   if(hit&&!e.contains(hit)&&!hit.contains(e)){
+     let flowHost=hit
+     while(flowHost&&!flowHost.tagName.startsWith('FLOW-'))flowHost=flowHost.parentElement
+     fail('control unavailable',['occluded',tagName(e),...safeCls(e),tagName(hit),...safeCls(hit),tagName(flowHost)])
+   }
    return {x,y,w:r.width,h:r.height}
  }
+ const reachable = (e,allowDisabled=false) => {
+   if(!e||!visible(e)){blockDiag=['hidden',tagName(e)];return false}
+   if(!allowDisabled&&(e.disabled||e.getAttribute('aria-disabled')==='true')){blockDiag=['disabled',tagName(e),...safeCls(e)];return false}
+   e.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'})
+   const r=e.getBoundingClientRect()
+   if(r.width<=0||r.height<=0){blockDiag=['empty_rect',tagName(e)];return false}
+   const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)
+   if(hit&&!e.contains(hit)&&!hit.contains(e)){
+     let flowHost=hit
+     while(flowHost&&!flowHost.tagName.startsWith('FLOW-'))flowHost=flowHost.parentElement
+     blockDiag=['occluded',tagName(e),...safeCls(e),tagName(hit),...safeCls(hit),tagName(flowHost)]
+     return false
+   }
+   return true
+ }
  const click = (e,done=false) => { throw {click:box(e),done} }
+ const prepClick = (e,prep) => { throw {click:box(e),prep} }
  const panes = () => ladder(
    ()=>all('.cdk-overlay-pane').filter(e=>all('[role=radiogroup]',e).length),
    ()=>all('[role=menu],[role=listbox]').filter(e=>all('[role=radiogroup]',e).length)
@@ -61,15 +115,33 @@ async (op,j,parseCredits) => {
  const byIcon = v => select(()=>one(radios().filter(e=>icon(e,v)),v),v)
  const token = v => select(()=>one(radios().filter(e=>label(e).toLowerCase()===v.toLowerCase()),'setting '+v),'setting '+v)
  const settingsButtons=()=>ladder(
+   ()=>all('flow-prompt-box button.settings-trigger-button'),
    ()=>all('.settings-trigger-button'),
+   ()=>all('button[aria-label="Settings trigger"]'),
    ()=>all('button').filter(e=>icon(e,'tune')||icon(e,'sliders'))
  )
- const uploadMenus=()=>all('button.mat-mdc-menu-trigger,button[aria-haspopup=menu]').filter(e=>!e.closest('flow-prompt-box')&&icon(e,'add'))
+ const agentToggles=()=>ladder(
+   ()=>all('flow-agent-mode-switch button,flow-agent-mode-toggle-chip button'),
+   ()=>all('flow-prompt-box button[aria-pressed],flow-creative-agent-prompt-box button[aria-pressed],flow-base-prompt-box button[aria-pressed]')
+     .filter(e=>/flow agent|^agent$/i.test(e.getAttribute('aria-label')||label(e))||icon(e,'spark')||icon(e,'spark_off'))
+ )
+ const agentActive=e=>e.getAttribute('aria-pressed')==='true'||e.classList.contains('checked')||e.classList.contains('agent-mode-chip-checked')||icon(e,'spark')
+ const inAgentMode=()=>agentToggles().some(agentActive)||all('flow-creative-agent-prompt-box').length>0
+ const uploadMenus=()=>all('button.mat-mdc-menu-trigger,button[aria-haspopup=menu]').filter(e=>!e.closest('flow-prompt-box,flow-base-prompt-box,flow-creative-agent-prompt-box')&&icon(e,'add'))
  const ingredientsButtons=()=>ladder(
    ()=>all('flow-prompt-box button.add-menu-trigger'),
    ()=>all('button.add-menu-trigger')
  )
- const editor = () => one(all('[contenteditable=true]'),'composer')
+ const submitButtons=()=>ladder(
+   ()=>all('flow-prompt-box flow-generate-icon-button button'),
+   ()=>all('flow-generate-icon-button button'),
+   ()=>all('button').filter(e=>icon(e,'arrow_forward'))
+ )
+ const editors=()=>ladder(
+   ()=>all('flow-prompt-box [contenteditable=true]'),
+   ()=>all('[contenteditable=true]')
+ )
+ const editor = () => one(editors(),'composer')
  const chips = () => ladder(
    ()=>all('flow-prompt-box button.chip-container:has(img),.mention-chip'),
    ()=>all('button.chip-container:has(img),.mention-chip')
@@ -87,10 +159,64 @@ async (op,j,parseCredits) => {
    ()=>all('flow-credit-cost-label',root)
  )
  const picker = () => {
-   const aspects=new Set(aspectTriggers(pane()))
-   return one(all('button:not(.aspect-ratio-menu-trigger)',pane()).filter(e=>!aspects.has(e)&&icon(e,'arrow_drop_down')),'model picker')
+   const p=pane()
+   const aspects=new Set(aspectTriggers(p))
+   return one(ladder(
+     ()=>all('button[aria-label="Select model family"]',p),
+     ()=>all('button:not(.aspect-ratio-menu-trigger)',p).filter(e=>!aspects.has(e)&&icon(e,'arrow_drop_down'))
+   ),'model picker')
  }
- const video=j.mode==='video'
+ const loading = () => all('flow-loading-page').some(e => {
+   const s = getComputedStyle(e)
+   return s.pointerEvents !== 'none' && Number(s.opacity) > 0
+ })
+ const settlePrep = async (isProject=true) => {
+   const until = async (test,tries=30) => {
+     for(let i=0;i<tries;i++){
+       guard(isProject)
+       if(test())return
+       await sleep(40)
+     }
+   }
+   if(loading())await wait(()=>!loading(),'page still loading',150,isProject)
+   if(j?._prep_kind==='walkthrough')await until(()=>!walkthroughRoot())
+   if(j?._prep_kind==='cookie')await until(()=>!cookieBar())
+   if(j?._prep_kind==='agent')await until(()=>!inAgentMode()&&settingsButtons().length>0)
+   if(j?._prep_kind==='settings_open')await until(()=>panes().length>0,40)
+ }
+ const stableBox = async (e,isProject=true) => {
+   for(let i=0;i<25;i++){
+     const a=box(e)
+     await sleep(40)
+     guard(isProject)
+     const b=box(e)
+     if(Math.abs(a.x-b.x)<1&&Math.abs(a.y-b.y)<1&&Math.abs(a.w-b.w)<1&&Math.abs(a.h-b.h)<1)return b
+   }
+   return box(e)
+ }
+ const dismissOverlays = async (isProject=true) => {
+   await settlePrep(isProject)
+   const wt=walkthroughRoot()
+   if(wt){
+     const btn=walkthroughDismiss(wt)
+     if(!btn)fail('walkthrough cannot be dismissed')
+     prepClick(btn,'walkthrough')
+   }
+   const bar=cookieBar()
+   if(bar){
+     const btn=cookieDismiss(bar)
+     if(btn)prepClick(btn,'cookie')
+   }
+ }
+ const ensureNormalMode = async () => {
+   if(inAgentMode()){
+     const active=agentToggles().filter(agentActive)
+     const toggle=active.length===1?active[0]:agentToggles().length===1?agentToggles()[0]:null
+     if(!toggle)fail('agent mode active')
+     prepClick(toggle,'agent')
+   }
+ }
+ const video=j?.mode==='video'
  const quote=()=>{
    const entries=creditLabels(pane())
    if(entries.length!==1)return null
@@ -98,19 +224,37 @@ async (op,j,parseCredits) => {
  }
  try{
    if(op==='projects'){
+     guard(false)
+     await dismissOverlays(false)
      const tab=ladder(
        ()=>all('flow-home-page button[role=tab]').filter(e=>icon(e,'grid_view')),
        ()=>all('[role=tab]').filter(e=>icon(e,'grid_view'))
      )[0]
      if(tab&&tab.getAttribute('aria-selected')!=='true'&&!all('a[href*="/project/"]').length)click(tab)
-     for(let i=0;i<60&&!all('a[href*="/project/"]').length;i++)await sleep(40)
+     for(let i=0;i<60&&!all('a[href*="/project/"]').length;i++){
+       guard(false)
+       await sleep(40)
+     }
      return {projects:[...new Set(all('a[href*="/project/"]').map(a=>new URL(a.href).pathname.split('/')[2]).filter(id=>/^[\da-f-]{36}$/i.test(id)))]}
    }
    await wait(()=>true,'project')
    if(op==='closed'){
+     await dismissOverlays(true)
      await wait(()=>!all('.cdk-overlay-pane [role=menuitem]').length,'model menu still open')
-     const closed=()=>!panes().length&&!all('.cdk-overlay-backdrop').length
-     if(!j._resumed&&panes().length)click(one(settingsButtons(),'settings'))
+     const closed=()=>!panes().length&&!all('.cdk-overlay-backdrop').length&&!all('.cdk-overlay-pane [role=menuitemradio]').length
+     if(j?._resumed){
+       for(let i=0;i<30&&!closed();i++){guard(true);await sleep(40)}
+     }
+     if(closed())return true
+     const backdrops=all('.cdk-overlay-backdrop')
+     if(backdrops.length){
+       const bd=backdrops[backdrops.length-1]
+       const r=bd.getBoundingClientRect()
+       const pts=[[r.x+16,r.y+16],[r.right-16,r.y+16],[r.x+16,r.bottom-16],[r.right-16,r.bottom-16],[r.x+r.width/2,r.y+16]]
+       const pt=pts.find(([x,y])=>x>=0&&y>=0&&x<innerWidth&&y<innerHeight&&document.elementFromPoint(x,y)===bd)
+       if(pt)throw {click:{x:pt[0],y:pt[1],w:16,h:16}}
+     }
+     if(panes().length)click(one(settingsButtons(),'settings'))
      await wait(closed,'settings still open')
      return true
    }
@@ -132,12 +276,8 @@ async (op,j,parseCredits) => {
          signin:/sign in/i.test(t),access:/permission|access denied/i.test(t)}}
    }
    if(op==='focus'){
-     const bar=all('.glue-cookie-notification-bar')[0]
-     if(bar){
-       const reject=all('button.glue-cookie-notification-bar__reject',bar)[0]
-       if(reject)click(reject)
-       else if(all('button',bar).length===1&&all('button.glue-cookie-notification-bar__accept',bar).length===1)click(all('button',bar)[0])
-     }
+     await dismissOverlays(true)
+     await ensureNormalMode()
      if(chips().length||editor().innerText.trim())fail('existing draft')
      const ed=editor()
      if(document.activeElement!==ed){
@@ -148,9 +288,12 @@ async (op,j,parseCredits) => {
      return true
    }
    if(op==='doctor'){
-     const controls={composer:all('[contenteditable=true]').length===1,settings:settingsButtons().length===1,
-       upload:uploadMenus().length===1,ingredients:ingredientsButtons().length===1,
-       submit:all('button').filter(e=>icon(e,'arrow_forward')).length===1}
+     await dismissOverlays(true)
+     await ensureNormalMode()
+     const check=(list,allowDisabled=false)=>list.length===1&&reachable(list[0],allowDisabled)
+     const controls={composer:check(editors(),true),settings:check(settingsButtons()),
+       upload:check(uploadMenus()),ingredients:check(ingredientsButtons()),
+       submit:check(submitButtons(),true)}
      const ready=Object.values(controls).every(Boolean)
      return ready?{controls,ready,submitted:false}:{controls,ready,submitted:false,dom:diag()}
    }
@@ -161,14 +304,22 @@ async (op,j,parseCredits) => {
      }).map(img=>img.dataset.mediaId)}
    }
    if(op==='upload'){
+     await dismissOverlays(true)
      const items=()=>all('.cdk-overlay-pane [role=menuitem],[role=menuitem]').filter(e=>icon(e,'upload'))
      if(!j._resumed)click(one(uploadMenus(),'upload toolbar'))
      await wait(()=>items().length,'upload item')
      click(one(items(),'upload item'),true)
    }
    if(op==='submit'||op==='confirm'){
+     if(op==='submit'){
+       await dismissOverlays(true)
+       await ensureNormalMode()
+     }else{
+       if(inAgentMode())fail('agent mode active')
+       if(walkthroughRoot()||cookieBar())fail('control unavailable')
+     }
      return await wait(()=>{
-       const button=one(all('button').filter(e=>icon(e,'arrow_forward')),'submit button')
+       const button=one(submitButtons(),'submit button')
        if(button.disabled||button.getAttribute('aria-disabled')==='true')return false
        const copy=editor().cloneNode(true)
        copy.querySelectorAll('.mention-chip').forEach(e=>e.remove())
@@ -187,11 +338,13 @@ async (op,j,parseCredits) => {
        return button.contains(document.elementFromPoint(x,y))?{x,y,w:rect.width,h:rect.height}:false
      },'submit button blocked',op==='confirm'?1:100)
    }
+   await dismissOverlays(true)
+   await ensureNormalMode()
    const opened=()=>panes().length&&all('[role=radio]',pane()).some(e=>icon(e,video?'videocam':'image'))
-   if(!j._resumed){
-     await wait(()=>!panes().length,'previous settings still open')
+   if(!panes().length){
      await wait(()=>settingsButtons().length,'settings unavailable')
-     click(one(settingsButtons(),'settings'))
+     const target=await stableBox(one(settingsButtons(),'settings'))
+     throw {click:target,prep:'settings_open'}
    }
    await wait(opened,'settings panel')
    await byIcon(video?'videocam':'image')
@@ -257,7 +410,12 @@ async (op,j,parseCredits) => {
    if(!match(picker())||!verify.every(test=>test()))fail('selection changed')
    return {credits,settings_checked:true}
  }catch(e){
-   if(e?.click)return e.done?{click:e.click,done:true}:{click:e.click}
+   if(e?.click){
+     const out={click:e.click}
+     if(e.done)out.done=true
+     if(e.prep)out.prep=e.prep
+     return out
+   }
    if(e?.slider)return {slider:e.slider}
    return {error:e.error||'unexpected composer state',dom:diag()}
  }

@@ -102,6 +102,14 @@ fn dom_diag_formats_only_compact_structural_lists() {
         formatted,
         "tags: [flow-home-page, flow-projects-grid]; icons: [add, grid_view]; roles: [tab]"
     );
+    let blocked = browser::format_dom_diag(&json!({
+        "tags": ["flow-prompt-box"],
+        "block": ["occluded", "button", "div", "glue-cookie-notification-bar"]
+    }));
+    assert_eq!(
+        blocked,
+        "tags: [flow-prompt-box]; block: [occluded, button, div, glue-cookie-notification-bar]"
+    );
     assert_eq!(browser::format_dom_diag(&Value::Null), "");
 }
 
@@ -130,5 +138,57 @@ fn semantic_ladder_handles_renamed_flow_tags_and_fails_closed_on_ambiguity() -> 
         json!(["flow-v2-cards", "flow-v2-workspace"])
     );
     assert!(!ambiguous.to_string().contains("PRIVATE_TITLE"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Chrome and an isolated network namespace"]
+fn home_walkthrough_is_skipped_while_consent_still_blocks() -> Result<()> {
+    let id = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    let html = format!(
+        r#"<style>
+          .walkthrough-overlay{{position:fixed;inset:0;z-index:20}}
+          .walkthrough-click-shield{{position:fixed;inset:0;z-index:20}}
+          .walkthrough-dialog{{position:fixed;top:30px;left:30px;z-index:21;background:#fff;padding:12px}}
+        </style>
+        <div class="walkthrough-overlay" id="wt">
+          <div class="walkthrough-click-shield" aria-hidden="true"></div>
+          <flow-home-walkthrough-card>
+            <div role="dialog" aria-modal="true" class="walkthrough-dialog">
+              <div class="walkthrough-actions">
+                <button class="walkthrough-action-button">Next</button>
+                <button class="walkthrough-action-button" onclick="window.skipped=true;wt.remove()">Skip</button>
+              </div>
+            </div>
+          </flow-home-walkthrough-card>
+        </div>
+        <flow-home-page>
+          <flow-base-prompt-box><button aria-label="Upload"><mat-icon>add</mat-icon></button></flow-base-prompt-box>
+          <button role="tab" aria-selected="true"><mat-icon>grid_view</mat-icon></button>
+          <flow-projects-grid>
+            <button><mat-icon>add</mat-icon>New project</button>
+            <a href="/project/{project}">Project</a>
+          </flow-projects-grid>
+        </flow-home-page>"#
+    );
+    let (mut b, origin) = browser::serve_test_page(html, id, browser::Mode::Headless)?;
+    b.eval("history.replaceState(null,'','/'); true")?;
+    let listed = b.action("projects", &Value::Null)?;
+    assert_eq!(listed["projects"], json!([project]));
+    assert_eq!(b.eval("Boolean(window.skipped)")?, true);
+
+    b.eval(
+        r#"document.body.insertAdjacentHTML('beforeend','<flow-home-walkthrough-card id="wt2"><div role="dialog" class="walkthrough-dialog"><div class="walkthrough-actions"><button class="walkthrough-action-button" onclick="wt2.remove()">Done</button></div></div></flow-home-walkthrough-card>');true"#,
+    )?;
+    let script = include_str!("page.js").replace("https://flow.google.com", &origin);
+    let ready = b.eval(&format!("({script})('home', null)"))?;
+    assert_eq!(ready["ready"], true, "{ready}");
+
+    b.eval(
+        r#"document.body.insertAdjacentHTML('beforeend','<app-onboarding-dialog role="dialog">Privacy consent</app-onboarding-dialog>');true"#,
+    )?;
+    let blocked = b.eval(&format!("({script})('home', null)"))?;
+    assert_eq!(blocked["error"], "confirmation required", "{blocked}");
     Ok(())
 }
