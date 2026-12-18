@@ -524,6 +524,27 @@ fn agent_mode_cookie_bar_and_walkthrough_clear_before_settings() -> Result<()> {
     let ok = b.action("doctor", &json!({"project":id}))?;
     assert_eq!(ok["ready"], true, "{ok}");
 
+    b.eval(r#"
+      panel.insertAdjacentHTML('beforeend',
+        '<button class="aspect-ratio-menu-trigger" onclick="amenu.hidden=false;abd.hidden=false">1:1<mat-icon>arrow_drop_down</mat-icon></button>' +
+        '<div role="radiogroup"><button role="radio" aria-checked="true" onclick="this.setAttribute(\'aria-checked\',\'true\');x4.setAttribute(\'aria-checked\',\'false\')">x1</button>' +
+        '<button id="x4" role="radio" aria-checked="false" onclick="this.setAttribute(\'aria-checked\',\'true\')">x4</button></div>'
+      );
+      document.body.insertAdjacentHTML('beforeend',
+        '<div id="abd" class="cdk-overlay-backdrop settings-menu-backdrop" style="position:fixed;inset:0;z-index:25" hidden></div>' +
+        '<div id="amenu" class="cdk-overlay-pane" style="position:fixed;top:40px;left:40px;z-index:26" hidden>' +
+        '<button role="menuitemradio" onclick="document.querySelector(\'.aspect-ratio-menu-trigger\').firstChild.textContent=\'16:9\';setTimeout(()=>{amenu.hidden=true;abd.hidden=true},140)">16:9 Widescreen</button></div>'
+      );
+      true
+    "#)?;
+    let checked = b.action(
+        "settings",
+        &json!({"project":id,"mode":"image","model":"Nano Banana 3","aspect":"16:9","count":4}),
+    )?;
+    assert_eq!(checked["credits"], 0);
+    assert_eq!(b.eval("x4.getAttribute('aria-checked')")?, "true");
+    b.eval("panel.hidden=true;true")?;
+
     b.eval(
         "document.body.insertAdjacentHTML('beforeend','<div id=\"cover\" class=\"cdk-overlay-backdrop\" style=\"position:fixed;inset:0;z-index:30\"></div>');true",
     )?;

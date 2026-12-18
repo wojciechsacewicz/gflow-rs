@@ -108,7 +108,17 @@ async (op,j,parseCredits) => {
  const verify=[]
  const select = async (get,what) => {
    const target=get()
-   if(!selected(target))click(target)
+   if(!selected(target)){
+     for(let i=0;i<30;i++){
+       guard(true)
+       const el=get()
+       const r=el.getBoundingClientRect()
+       const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)
+       if(!hit||el.contains(hit)||hit.contains(el))break
+       await sleep(40)
+     }
+     click(get())
+   }
    await wait(()=>selected(get()),what)
    verify.push(()=>get().isConnected&&selected(get()))
  }
@@ -362,7 +372,7 @@ async (op,j,parseCredits) => {
      await wait(()=>menuItems().length,'model menu')
      throw {click:await stableBox(one(menuItems().filter(match),'model missing or ambiguous'))}
    }
-   await wait(()=>!menuItems().length&&match(picker()),'model selection')
+   await wait(()=>!menuItems().length&&all('.cdk-overlay-backdrop').length<=1&&match(picker()),'model selection')
    if(op==='inspect')return {model:label(picker())}
    if(j.thinking){
      const group=one(all('[role=radiogroup]',pane()).filter(g=>{
@@ -383,7 +393,7 @@ async (op,j,parseCredits) => {
        await wait(()=>aspectItems().length,'aspect menu')
        throw {click:await stableBox(one(aspectItems().filter(ratio),'aspect unavailable'))}
      }
-     await wait(()=>ratio(dropdown()),'aspect readback')
+     await wait(()=>!all('[role=menuitemradio]').length&&all('.cdk-overlay-backdrop').length<=1&&ratio(dropdown()),'aspect readback')
      verify.push(()=>ratio(dropdown()))
    }else{
      await byIcon({'1:1':'crop_square','16:9':'crop_16_9','9:16':'crop_9_16','4:3':'crop_landscape','3:4':'crop_portrait'}[j.aspect]||'missing_aspect')
