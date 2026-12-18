@@ -93,7 +93,7 @@ async (op,j)=>{
     const rows=all(picker+' button.asset-item[role=option]')
     const matches=rows.filter(row=>j.token?thumb(row.querySelector('img'))===j.token:same(title(row),j.query))
     if(matches.length>1)fail('ambiguous asset name or thumbnail')
-    if(!matches.length||!enabled(matches[0]))return false
+    if(!matches.length||!enabled(matches[0])||(!j.target.character&&!thumb(matches[0].querySelector('img'))))return false
     const activeId=field.getAttribute('aria-activedescendant')
     const marked=rows.filter(r=>r.matches('.asset-item-active'))
     const active=activeId?document.getElementById(activeId)?.closest('button.asset-item'):marked.length===1?marked[0]:rows.length===1?rows[0]:null

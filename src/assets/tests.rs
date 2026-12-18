@@ -69,6 +69,23 @@ fn picker_disambiguates_media_and_refuses_duplicate_titles() -> Result<()> {
             previous = result;
         }
     }
+    b.eval(
+        r#"document.querySelector('flow-image-tile').remove();resetPage();
+        const origOpen=openPicker;
+        openPicker=frame=>{origOpen(frame);
+          const row=document.querySelector('#right');
+          row.querySelector('.asset-title').textContent='fresh.jpg';
+          row.querySelector('img').src='blob:https://example.invalid/pending';
+          setTimeout(()=>{row.querySelector('img').src='/asb/right'},120);
+        };true"#,
+    )?;
+    let req = json!({"project":id,"frame":false,"target":{"media":Uuid::new_v4(),"caption":"fresh.jpg"},"previous":[]});
+    let ready = call(&mut b, "open", &req)?;
+    assert!(ready["token"].is_null(), "{ready}");
+    let choice = call(&mut b, "search", &ready)?;
+    type_query(&mut b, "fresh.jpg")?;
+    let committed = call(&mut b, "commit", &choice)?;
+    assert_eq!(committed[0]["thumb"], "right", "{committed}");
     Ok(())
 }
 
