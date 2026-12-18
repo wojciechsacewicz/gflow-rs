@@ -15,7 +15,7 @@ gflow-rs doctor
 gflow-rs plan image "A tiny lighthouse at dusk"
 ```
 
-Expect version 0.6.5 and a plan with `"submitted":false`. Planning never creates a Flow project. The installed binary runs without Node or Python.
+Expect version 0.6.51 and a plan with `"submitted":false`. Planning never creates a Flow project. The installed binary runs without Node or Python.
 
 ## Browser setup
 

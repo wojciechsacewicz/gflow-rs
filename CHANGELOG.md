@@ -1,3 +1,8 @@
+# 0.6.51
+
+- Wait for closing settings submenus and secondary `.cdk-overlay-backdrop` overlays (and unoccluded radio targets) before clicking `count` or other settings controls, fixing `control unavailable` when changing `aspect` and `count` in the same job.
+- Wait for a newly uploaded reference asset's `/asb/` thumbnail URL in the ingredients picker before committing, fixing `wrong reference thumbnail` on inline `refs` jobs.
+
 # 0.6.5
 
 - Adapt Flow automation to Google Flow's updated layout:

@@ -168,7 +168,7 @@ dependencies = [
 
 [[package]]
 name = "gflow-rs"
-version = "0.6.5"
+version = "0.6.51"
 dependencies = [
  "anyhow",
  "base64",

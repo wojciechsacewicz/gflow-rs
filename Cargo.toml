@@ -1,6 +1,6 @@
 [package]
 name = "gflow-rs"
-version = "0.6.5"
+version = "0.6.51"
 edition = "2024"
 description = "A local CLI and MCP server for Google Flow image and video jobs"
 license = "MIT"
