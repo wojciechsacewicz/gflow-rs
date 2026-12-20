@@ -38,8 +38,7 @@ impl Mode {
 }
 
 pub(crate) fn chrome(dir: &std::path::Path, private_display: bool) -> Result<Command> {
-    let binary = platform::browser()
-        .context("Chrome not found, set GFLOW_RS_CHROME to an absolute executable path")?;
+    let binary = pin::resolve(dir.parent().context("missing profile root")?, true, None)?.path;
     let mut cmd = if cfg!(target_os = "linux") && private_display {
         let mut wrapper = Command::new("/usr/bin/xvfb-run");
         wrapper
@@ -952,6 +951,7 @@ pub(crate) fn profile() -> Result<(PathBuf, fs::File)> {
     Ok((dir, lock))
 }
 mod login;
+pub(crate) mod pin;
 pub use login::{login, open_interactive};
 
 #[cfg(test)]

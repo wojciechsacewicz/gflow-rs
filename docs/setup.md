@@ -27,6 +27,12 @@ Expect version 0.6.51 and a plan with `"submitted":false`. Planning never create
 
 Use `GFLOW_RS_CHROME` for an absolute path to a trusted browser executable. On macOS choose the executable inside the app bundle. Use `GFLOW_RS_BROWSER=headless` on Linux without Xvfb, or `headed` to show the browser on a desktop. Linux headed mode needs Xvfb, xauth and xvfb-run. Run `doctor` to check the local browser, curl and ffprobe. Video delivery requires ffprobe. Leave paid operations disabled unless the owner sets a budget.
 
+## Keep Chrome stable
+
+Set `GFLOW_RS_CHROME` before the first local `doctor` or browser launch. Prefer a trusted, versioned Chrome for Testing installation that stays in place. The first successful version check with the profile lock saves the resolved executable path and full four-part version in private `browser.json` beside the profile. After that you can unset the variable. Login, interactive windows, CLI and MCP jobs use the same pin. A conflicting override, missing executable or in-place update blocks launch. Check `chrome_version` or `chrome_error` in `doctor`. The pin does not disable OS updates or guarantee a signed-in session.
+
+To adopt a newer build or move the same version, finish active jobs, run `gflow-rs stop`, close interactive windows and set `GFLOW_RS_CHROME` to the new executable. Run `gflow-rs browser pin VERSION` with its exact four-part version, then `gflow-rs doctor`. Keep the browser patched. Approval is CLI-only. Even explicit approval cannot go below the pin or the profile’s recorded `Last Version`. Without either record the first check establishes the baseline. Logout removes the session and keeps the browser choice.
+
 ## Sign in
 
 For T3 Code, put the executable on PATH and install the [agent skill](../.agents/skills/gflow-rs/SKILL.md). No server configuration is necessary.

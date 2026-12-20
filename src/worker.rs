@@ -12,6 +12,8 @@ use std::{
     time::Duration,
 };
 
+const PROTOCOL: &str = concat!(env!("CARGO_PKG_VERSION"), "/browser-pin-1");
+
 fn socket() -> Result<PathBuf> {
     let root = home()?;
     ensure!(
@@ -70,6 +72,12 @@ pub fn send(
         .write(true)
         .open(root.join("queue"))?;
     gate.lock()?;
+    if mode.is_some()
+        && std::env::var_os("GFLOW_RS_CHROME").is_some()
+        && root.join("browser.json").try_exists()?
+    {
+        browser::pin::resolve(&root, false, None)?;
+    }
     let mut s = match connect()? {
         Some(s) => s,
         None if args == ["stop"] => return Ok(json!({"stopped":false})),
@@ -78,7 +86,7 @@ pub fn send(
     s.set_read_timeout(Some(Duration::from_secs(1000)))?;
     serde_json::to_writer(
         &mut s,
-        &json!({"args":args,"batch_id":batch_id,"digests":digests,"browser_mode":mode,"input":input,"version":env!("CARGO_PKG_VERSION")}),
+        &json!({"args":args,"batch_id":batch_id,"digests":digests,"browser_mode":mode,"input":input,"version":PROTOCOL}),
     ).map_err(|_|diagnostics::worker_lost(&input))?;
     s.write_all(b"\n")
         .map_err(|_| diagnostics::worker_lost(&input))?;
@@ -101,7 +109,7 @@ fn handle(msg: Value, session: &mut Option<Browser>) -> Result<Value> {
         .map(|s| s.as_str().unwrap_or(""))
         .collect::<Vec<_>>();
     ensure!(
-        msg["version"] == env!("CARGO_PKG_VERSION"),
+        msg["version"] == PROTOCOL,
         "worker version changed, run gflow-rs stop"
     );
     let mode: Mode =

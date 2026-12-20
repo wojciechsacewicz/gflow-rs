@@ -310,15 +310,14 @@ fn doctor() -> Result<Value> {
         || mode == Mode::Headless
         || (available("Xvfb") && available("xauth") && available("/usr/bin/xvfb-run"));
     let private = crate::platform::private(&root)?;
-    let chrome = platform::browser().is_some();
-    let busy = profile.join("SingletonLock").is_symlink()
-        || platform::file()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(root.join("lock"))?
-            .try_lock()
-            .is_err();
+    let lock = platform::file()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join("lock"))?;
+    let busy = profile.join("SingletonLock").is_symlink() || lock.try_lock().is_err();
+    let pin = browser::pin::resolve(&root, private && !busy, None);
+    let chrome = pin.is_ok();
     let next = if !private {
         "check_permissions"
     } else if !chrome {
@@ -337,6 +336,10 @@ fn doctor() -> Result<Value> {
         "profile_busy":busy,"private_home":private,"next":next,
         "curl":available("curl"),"ffprobe":available("ffprobe"),
         "session_checked":false,"live_verified":false});
+    match pin {
+        Ok(pin) => result["chrome_version"] = json!(pin.version),
+        Err(error) => result["chrome_error"] = json!(error.to_string()),
+    }
     if next == "login" {
         result["command"] = json!("gflow-rs login");
     }
